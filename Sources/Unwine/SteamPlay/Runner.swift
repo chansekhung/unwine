@@ -41,6 +41,7 @@ enum Runner {
         /// The data folder the wrappers and engine.env name. A runner written before the Decant
         /// folder moved to Unwine names the old one, so it no longer matches.
         var supportPath: String?
+        var bridgeVersion: String?
     }
 
     static func record() -> Record? {
@@ -58,6 +59,7 @@ enum Runner {
     static func matches(_ engine: InstalledEngine) -> Bool {
         guard isBuilt, let r = record() else { return false }
         return r.engineFolder == engine.folder && r.format == format && r.supportPath == Paths.support.path
+            && r.bridgeVersion == SteamPlayKit.stagedVersion()
     }
 
     /// Any game (or Wine helper) currently running through Unwine's runner: its wineserver runs the
@@ -92,13 +94,7 @@ enum Runner {
             try NtdllPatcher.patch(lib.appendingPathComponent("\(arch)/ntdll.dll"), arch: arch)
         }
         RendererPatches.applyExeDecidesDEP(wineLib: lib, log: log)
-        for (arch, name) in [("x86_64-windows", "lsteamclient.dll"), ("i386-windows", "lsteamclient.dll"), ("x86_64-unix", "lsteamclient.so")] {
-            let src = SteamPlayPaths.bridge.appendingPathComponent("\(arch)/\(name)")
-            guard fm.fileExists(atPath: src.path) else { throw SteamPlayError.badKit("bridge is missing \(arch)/\(name)") }
-            let dst = lib.appendingPathComponent("\(arch)/\(name)")
-            try? fm.removeItem(at: dst)
-            try fm.copyItem(at: src, to: dst)
-        }
+        try copyBridge(into: lib)
         let unix = lib.appendingPathComponent("x86_64-unix", isDirectory: true)
         try fm.moveItem(at: unix.appendingPathComponent("wine"), to: unix.appendingPathComponent("wine.decant-real"))
         try fm.moveItem(at: run.appendingPathComponent("bin/wineserver"), to: run.appendingPathComponent("bin/wineserver.decant-real"))
@@ -122,9 +118,24 @@ enum Runner {
         log.line("Runner \(build) ready on \(engine.folder)")
     }
 
+    private static func copyBridge(into lib: URL) throws {
+        let fm = FileManager.default
+        for (arch, name) in [("x86_64-windows", "lsteamclient.dll"), ("i386-windows", "lsteamclient.dll"), ("x86_64-unix", "lsteamclient.so")] {
+            let src = SteamPlayPaths.bridge.appendingPathComponent("\(arch)/\(name)")
+            guard fm.fileExists(atPath: src.path) else { throw SteamPlayError.badKit("bridge is missing \(arch)/\(name)") }
+            let dst = lib.appendingPathComponent("\(arch)/\(name)")
+            try Data(contentsOf: src, options: .mappedIfSafe).write(to: dst, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
+        }
+    }
+
     /// Rewrites the wrappers, engine.env, the D3DMetal link and the record in place
     /// (after an Unwine update changes them, or GPTK is added). Cheap; no engine copy.
     static func refresh(engine: InstalledEngine, d3dmetal: D3DMetalInstall?) throws {
+        if record()?.bridgeVersion != SteamPlayKit.stagedVersion() {
+            guard !isInUse() else { throw SteamPlayError.badKit("Close the game before updating the bridge.") }
+            try copyBridge(into: root.appendingPathComponent("lib/wine"))
+        }
         try writeGeneratedFiles(into: root, engine: engine, d3dmetal: d3dmetal)
         // Before staging: NotProton compares the runner's ntdll with the staged copy.
         RendererPatches.applyExeDecidesDEP(wineLib: root.appendingPathComponent("lib/wine", isDirectory: true), log: nil)
@@ -151,7 +162,7 @@ enum Runner {
             try fm.createSymbolicLink(at: link, withDestinationURL: d3dmetal.root.appendingPathComponent("lib"))
         }
         let record = Record(engineFolder: engine.folder, format: format, d3dmetalFolder: d3dmetal?.folder,
-                            supportPath: Paths.support.path)
+                            supportPath: Paths.support.path, bridgeVersion: SteamPlayKit.stagedVersion())
         try JSONEncoder().encode(record).write(to: run.appendingPathComponent("decant/runner.json"), options: .atomic)
     }
 

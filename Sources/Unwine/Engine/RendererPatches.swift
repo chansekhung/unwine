@@ -102,6 +102,25 @@ enum RendererPatches {
                edits: asyncBackBuffer64),
     ]
 
+    // MARK: DXVK 3.2.1 (Sikarugir's gplasync build, Template 1.0.31)
+
+    /// This build still resets a render target's async count unless it was used in the immediately
+    /// previous frame. Its compiler uses a shorter `inc` instruction, so the four-frame comparison
+    /// lives in unused instruction padding. Both jumps return to the original reset/count paths.
+    /// d9vk and dxvk3 contain identical d3d9.dll files for each architecture.
+    private static let d3d9Fixes321GPLAsync: [Recipe] = [
+        Recipe(path: "wine/i386-windows/d3d9.dll",
+               cleanSHA256: "ec967079f588b03d2549bd8e4e65d6913d71cd5d4287f2851076c108415d0961",
+               patchedSHA256: "dfc92d9ff5310db2c864fba5b4618df3abc496a0db45616ff777a5986e71b603",
+               edits: [Edit(offset: 0xff714, old: hex("4139c875c7"), new: hex("ebbf909090")),
+                       Edit(offset: 0xff6d5, old: hex("66662e0f1f840000000000"), new: hex("83c10439c87704eb3b9090"))]),
+        Recipe(path: "wine/x86_64-windows/d3d9.dll",
+               cleanSHA256: "54e6bfc0b049da78c783420af8c9dd064c9bb28e2b8459cb3cb8e5dc0bd32728",
+               patchedSHA256: "a33bf5d8778cedbbb33ad88f11180ac0ba8b0c9a013b48aa89f81b26febcb2c1",
+               edits: [Edit(offset: 0x106b76, old: hex("ffc139c875b4"), new: hex("e9d5b6000090")),
+                       Edit(offset: 0x112250, old: int3(16), new: hex("83c10439c80f87d548ffffe91c49ffff"))]),
+    ]
+
     // MARK: DXMT v0.80-244-g7c8dee1 (Sikarugir's Template 1.0.24)
 
     /// DXMT's command context builds its compute pipelines while it is being made (ClearUAV does, in
@@ -162,9 +181,9 @@ enum RendererPatches {
     static let fixedRenderers = ["d9vk", "dxvk3", "dxmt"]
     private static func recipeSets(for name: String) -> [[Recipe]] {
         switch name {
-        case "dxvk3": return [d3d9Fixes + d3d11Fixes, d3d9FixesGPLAsync]
+        case "dxvk3": return [d3d9Fixes + d3d11Fixes, d3d9FixesGPLAsync, d3d9Fixes321GPLAsync]
         case "dxmt": return [dxmtFixes]
-        default: return [d3d9Fixes, d3d9FixesGPLAsync]
+        default: return [d3d9Fixes, d3d9FixesGPLAsync, d3d9Fixes321GPLAsync]
         }
     }
 
@@ -188,29 +207,44 @@ enum RendererPatches {
     /// with the .exe's base address). This recipe patches the Steam Play runner's ntdll after the
     /// Steam bridge recipe; `exeDecidesDEPEngine` makes the same change in a copy of the engine's
     /// 32-bit folder, for Online mode and games outside Steam.
+    /// Both Wine revisions moved the code and its nearby padding together, so the replacement
+    /// bytes are identical; only the offsets and exact input/output hashes differ.
+    private static func exeDecidesDEPEdits(site: Int, cave: Int) -> [Edit] {
+        [
+            Edit(offset: site, old: [0xf6, 0x47, 0x5f, 0x01, 0x75, 0x41],
+                 new: [0xe9, 0x53, 0x38, 0x03, 0x00, 0x90]),
+            Edit(offset: cave, old: [UInt8](repeating: 0xcc, count: 30),
+                 new: [0xf6, 0x47, 0x5f, 0x01, 0x75, 0x13, 0x64, 0xa1, 0x30, 0x00, 0x00, 0x00, 0x8b, 0x40, 0x08,
+                       0x3b, 0x46, 0x18, 0x75, 0x05, 0xe9, 0x95, 0xc7, 0xfc, 0xff, 0xe9, 0xd1, 0xc7, 0xfc, 0xff]),
+        ]
+    }
+
     static let exeDecidesDEP = Recipe(
         path: "i386-windows/ntdll.dll",
         cleanSHA256: "2b4b4beb0c2c2db3507ae72869b2b2f3573c6998639c1516e5d6022afc01e6c9",
         patchedSHA256: "6841711c24e16af6d1d317ce65bc74ac00e92fc0a5e6dda159c70aca9c75f231",
-        edits: [
-            Edit(offset: 0x2f2ad, old: [0xf6, 0x47, 0x5f, 0x01, 0x75, 0x41],
-                 new: [0xe9, 0x53, 0x38, 0x03, 0x00, 0x90]),
-            Edit(offset: 0x62b05, old: [UInt8](repeating: 0xcc, count: 30),
-                 new: [0xf6, 0x47, 0x5f, 0x01, 0x75, 0x13, 0x64, 0xa1, 0x30, 0x00, 0x00, 0x00, 0x8b, 0x40, 0x08,
-                       0x3b, 0x46, 0x18, 0x75, 0x05, 0xe9, 0x95, 0xc7, 0xfc, 0xff, 0xe9, 0xd1, 0xc7, 0xfc, 0xff]),
-        ])
+        edits: exeDecidesDEPEdits(site: 0x2f2ad, cave: 0x62b05))
+
+    static let exeDecidesDEPRevision2 = Recipe(
+        path: "i386-windows/ntdll.dll",
+        cleanSHA256: "caea335c80bcf0ab56a367bcff316135c91ef8f524320701e6ad7b7adcf0794e",
+        patchedSHA256: "169cf4a1736756c4240daa7e0cbb84ce4215f913b3a1c6ba4a4b7dc19051bac6",
+        edits: exeDecidesDEPEdits(site: 0x2f26d, cave: 0x62ac5))
+
+    static let exeDecidesDEPRunners = [exeDecidesDEP, exeDecidesDEPRevision2]
 
     /// Patches the runner's 32-bit ntdll in place (`wineLib` is the runner's lib/wine). A file that
     /// is already patched, or is not the build the recipe was made for, is left as it is.
     static func applyExeDecidesDEP(wineLib: URL, log: LogFile?) {
         let file = wineLib.appendingPathComponent(exeDecidesDEP.path)
-        guard let sha = try? Downloader.sha256(of: file), sha != exeDecidesDEP.patchedSHA256 else { return }
-        guard sha == exeDecidesDEP.cleanSHA256 else {
+        guard let sha = try? Downloader.sha256(of: file) else { return }
+        if exeDecidesDEPRunners.contains(where: { $0.patchedSHA256 == sha }) { return }
+        guard let recipe = exeDecidesDEPRunners.first(where: { $0.cleanSHA256 == sha }) else {
             log?.line("ntdll: not the build Unwine's DEP fix was made for, so DLLs can still turn DEP off")
             return
         }
         do {
-            try apply(exeDecidesDEP, to: file)
+            try apply(recipe, to: file)
             log?.line("Runner: 32-bit games keep DEP on unless their own .exe asks for it off, as on Windows")
         } catch {
             log?.line("Could not apply the DEP fix: \(error.localizedDescription)")
@@ -224,6 +258,14 @@ enum RendererPatches {
         patchedSHA256: "117ad3de04812a1d0508cb90879c85a0ca3f86eddbf814bd4ab88a4b6690aed3",
         edits: exeDecidesDEP.edits)
 
+    static let exeDecidesDEPEngineRevision2 = Recipe(
+        path: "i386-windows/ntdll.dll",
+        cleanSHA256: "489aa23daa72b5096b72fffe311c7629128ed0b9a048ac1964c121f840e568af",
+        patchedSHA256: "972722097c1f75b783a6ce49699eb0a7e32a8035b8402f8e923cdc813554f36e",
+        edits: exeDecidesDEPRevision2.edits)
+
+    static let exeDecidesDEPEngines = [exeDecidesDEPEngine, exeDecidesDEPEngineRevision2]
+
     /// wine/lib/wine-unwine/i386-windows: a clone of the engine's 32-bit Windows folder with that fix.
     private static func windowsCopy(engine: InstalledEngine) -> URL {
         engine.wineDir.appendingPathComponent("lib/wine-unwine/i386-windows", isDirectory: true)
@@ -235,7 +277,8 @@ enum RendererPatches {
         let own = engine.wineDir.appendingPathComponent("lib/wine/\(arch)", isDirectory: true)
         guard arch == "i386-windows" else { return own }
         let copy = windowsCopy(engine: engine)
-        guard (try? String(contentsOf: copy.appendingPathComponent(markerName), encoding: .utf8)) == marker([exeDecidesDEPEngine]) else { return own }
+        guard let made = try? String(contentsOf: copy.appendingPathComponent(markerName), encoding: .utf8),
+              exeDecidesDEPEngines.contains(where: { marker([$0]) == made }) else { return own }
         return copy
     }
 
@@ -244,7 +287,8 @@ enum RendererPatches {
         let source = engine.wineDir.appendingPathComponent("lib/wine/i386-windows", isDirectory: true)
         let copy = windowsCopy(engine: engine)
         guard fm.fileExists(atPath: source.path) else { return }
-        guard (try? Downloader.sha256(of: source.appendingPathComponent("ntdll.dll"))) == exeDecidesDEPEngine.cleanSHA256 else {
+        let sha = try? Downloader.sha256(of: source.appendingPathComponent("ntdll.dll"))
+        guard let recipe = exeDecidesDEPEngines.first(where: { $0.cleanSHA256 == sha }) else {
             log.line("i386-windows: not the ntdll build Unwine's DEP fix was made for, so Online mode and games outside Steam use it unchanged")
             return
         }
@@ -252,8 +296,8 @@ enum RendererPatches {
         do {
             try fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
             try clone(source, to: stage)
-            try apply(exeDecidesDEPEngine, to: stage.appendingPathComponent("ntdll.dll"))
-            try marker([exeDecidesDEPEngine]).write(to: stage.appendingPathComponent(markerName), atomically: true, encoding: .utf8)
+            try apply(recipe, to: stage.appendingPathComponent("ntdll.dll"))
+            try marker([recipe]).write(to: stage.appendingPathComponent(markerName), atomically: true, encoding: .utf8)
             try? fm.removeItem(at: copy)
             try fm.moveItem(at: stage, to: copy)
             log.line("Made wine-unwine/i386-windows: in Online mode and games outside Steam, only a 32-bit game's .exe can turn DEP off")
@@ -282,6 +326,10 @@ enum RendererPatches {
                edits: [Edit(offset: 0x2a97cc, old: [0x48, 0x0f, 0xaf, 0x11], new: [0x48, 0xc1, 0xe2, 0x0e])]),
     ]
     static let vulkanDriverFile = "libvulkan_kosmickrisp.dylib"
+
+    /// Template 1.0.31 calls host_page_size before converting Mach page counts to bytes. Recognize
+    /// this exact driver as already fixed; it needs no patched copy or alternate ICD.
+    static let vulkanUpstreamFixedSHA256 = "7b8956e388987d2f166fb1915055e03c418f25ad48564c5b05a55964d910816e"
 
     private static let patchedDriver = "libvulkan_kosmickrisp-unwine.dylib"
     private static let patchedICD = "kosmickrisp_unwine_icd.json"
@@ -364,6 +412,7 @@ enum RendererPatches {
         let made = try? String(contentsOf: markerFile, encoding: .utf8)
         guard !vulkanBudgets.contains(where: { marker([$0]) == made }) || !fm.fileExists(atPath: icd.appendingPathComponent(patchedICD).path) else { return }
         let sha = fm.fileExists(atPath: source.path) ? try? Downloader.sha256(of: source) : nil
+        if sha == vulkanUpstreamFixedSHA256 { return }
         guard let vulkanBudget = vulkanBudgets.first(where: { $0.cleanSHA256 == sha }) else {
             if fm.fileExists(atPath: source.path) { log.line("KosmicKrisp: not the build Unwine's memory fix was made for, so it runs unchanged") }
             return

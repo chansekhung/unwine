@@ -9,13 +9,16 @@ UNWINE - FIRST TIME ON A NEW MAC
      - Scroll down. Click "Open Anyway" next to Unwine.
      - Type your Mac password.
 
-3. Click "Start setup". Unwine downloads the free engine and the Steam bridge
-   once (about 430 MB). If you have Apple's Game Porting Toolkit 4 file,
-   add it when Unwine asks (it is free from Apple with your Apple ID).
+3. Click "Start setup", then "Get Template". Under Assets, download
+   Template-1.0.31.tar.xz or newer. Leave the file compressed. Click
+   "Choose Template" and select it. Unwine checks the file and downloads
+   Wine and the Steam bridge. Allow about 445 MB for all three downloads.
+   For DirectX 12, add your Game Porting Toolkit disk image from Apple.
 
-4. Steam Play must be on in your Mac Steam. Unwine never changes Steam.app.
-   See NotProton's project page for how Steam Play gets switched on:
-   https://github.com/NotProtonNot/NotProton
+4. Click "Turn on Steam Play" to use Windows games in Mac Steam. Read the
+   changes first. Unwine backs up the original Steam.app, adds the Steam
+   Play add-on and signs the app again. Use "Undo Steam Play" in Settings
+   to restore the backup. Choose "Skip for now" to use apps outside Steam.
 
 5. In Steam, install a Windows game. It shows up in Unwine, ready to play.
 

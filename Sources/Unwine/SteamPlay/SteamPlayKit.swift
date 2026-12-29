@@ -33,10 +33,10 @@ struct SteamPlayKitRelease: Codable, Equatable, Sendable {
     var sha256: String?
 
     static let pinned = SteamPlayKitRelease(
-        version: "1.2.0",
-        url: URL(string: "https://github.com/NotProtonNot/NotProton/releases/download/v1.2.0/NotProton.zip")!,
-        size: 73_206_745,
-        sha256: "c077473daae9a049a51dd039a2908c7c061f630d58628a74ac4e8a9f6e5b2e09"
+        version: "1.3.3",
+        url: URL(string: "https://github.com/NotProtonNot/NotProton/releases/download/v1.3.3/NotProton.zip")!,
+        size: 73_897_564,
+        sha256: "833d0a4213a31f371323cf7329ea8ff55f41b3d440c565ff9067867b704a7bef"
     )
 
     static let repo = "NotProtonNot/NotProton"
@@ -97,34 +97,124 @@ enum SteamPlayError: LocalizedError {
 /// Downloads and stages everything Steam Play needs except the engine itself.
 enum SteamPlayKit {
     /// Files of the payload the Steam side uses, relative to NotProton's payload folder.
-    static let payloadFiles = ["notproton.dylib", "overlay-shim.dylib", "iconmaker", "appinfo"]
+    static let payloadFiles = ["notproton.dylib", "overlay-shim.dylib", "iconmaker", "appinfo", "ownlaunch"]
     static let bridgeMap: [(from: String, to: [String])] = [
         ("bridge/steam.exe", ["steam.exe"]),
+        ("bridge/npload.so", ["npload.so"]),
         ("bridge/x86_64-windows-lsteamclient.dll", ["lsteamclient.dll", "x86_64-windows/lsteamclient.dll"]),
         ("bridge/x86_64-unix-lsteamclient.so", ["lsteamclient.so", "x86_64-unix/lsteamclient.so"]),
         ("bridge/aarch64-unix-lsteamclient.so", ["aarch64-unix/lsteamclient.so"]),
         ("bridge/i386-windows-lsteamclient.dll", ["i386-windows/lsteamclient.dll"]),
     ]
 
+    /// Only a kit made from a checksum-verified release gets this record. Its inventory also
+    /// detects an interrupted extraction or a later missing file before anything is staged.
+    private struct CacheRecord: Codable {
+        let format: Int
+        let release: SteamPlayKitRelease
+        let files: [String: Int64]
+    }
+    private static let cacheRecordName = ".cache.json"
+
     static func kitFolder(_ release: SteamPlayKitRelease) -> URL {
         SteamPlayPaths.kit.appendingPathComponent("kit-\(release.version)", isDirectory: true)
     }
 
     static func isDownloaded(_ release: SteamPlayKitRelease) -> Bool {
-        let k = kitFolder(release)
-        return (payloadFiles + ["valve/steamclient64.dll"]).allSatisfy {
-            FileManager.default.fileExists(atPath: k.appendingPathComponent($0).path)
+        cachedRelease(version: release.version) == release
+    }
+
+    /// A complete cached release, including the digest used to verify its original zip. Older
+    /// caches without a record are rebuilt; they may lack helpers added in later NotProton releases.
+    static func cachedRelease(version: String) -> SteamPlayKitRelease? {
+        cachedRelease(version: version, in: SteamPlayPaths.kit)
+    }
+
+    static func cachedRelease(version: String, in cache: URL) -> SteamPlayKitRelease? {
+        let folder = cache.appendingPathComponent("kit-\(version)", isDirectory: true)
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(cacheRecordName)),
+              let record = try? JSONDecoder().decode(CacheRecord.self, from: data),
+              record.format == 1, record.release.version == version,
+              (try? validateKit(folder, record: record)) != nil else { return nil }
+        return record.release
+    }
+
+    private static func validateRelease(_ release: SteamPlayKitRelease) throws {
+        let safeVersion = !release.version.isEmpty && release.version.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 46 || $0 == 95
         }
+        guard safeVersion, release.version != ".", release.version != "..", release.size > 0,
+              let digest = release.sha256, digest.utf8.count == 64,
+              digest.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
+            throw SteamPlayError.badKit("release \(release.version) has no valid SHA-256 digest or size")
+        }
+        if release.version == SteamPlayKitRelease.pinned.version {
+            guard release.size == SteamPlayKitRelease.pinned.size,
+                  digest.caseInsensitiveCompare(SteamPlayKitRelease.pinned.sha256!) == .orderedSame else {
+                throw SteamPlayError.badKit("NotProton \(release.version) does not match the pinned release")
+            }
+        }
+    }
+
+    private static func inventory(at folder: URL) throws -> [String: Int64] {
+        let fm = FileManager.default
+        var files: [String: Int64] = [:]
+        func visit(_ directory: URL, prefix: String) throws {
+            for entry in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                let name = entry.lastPathComponent
+                if prefix.isEmpty && name == cacheRecordName { continue }
+                let relative = prefix + name
+                let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                guard values.isSymbolicLink != true else { throw SteamPlayError.badKit("unexpected link at \(relative)") }
+                if values.isDirectory == true {
+                    try visit(entry, prefix: relative + "/")
+                } else if values.isRegularFile == true, let size = values.fileSize, size > 0 {
+                    files[relative] = Int64(size)
+                } else {
+                    throw SteamPlayError.badKit("missing or empty file at \(relative)")
+                }
+            }
+        }
+        try visit(folder, prefix: "")
+        return files
+    }
+
+    private static func validateRequiredFiles(_ files: [String: Int64], in folder: URL,
+                                              release: SteamPlayKitRelease) throws {
+        let required = payloadFiles + bridgeMap.map { $0.from } + ValvePackages.files.map { "valve/\($0.dest)" }
+            + ["fonts/arial.ttf"]
+        for path in required where files[path] == nil { throw SteamPlayError.badKit("missing \(path)") }
+        let signatures = files.keys.filter { $0.hasPrefix("signatures/macos.arm64/") && $0.hasSuffix(".json") }
+        guard !signatures.isEmpty else { throw SteamPlayError.badKit("missing Mac Steam signatures") }
+        if release.version == SteamPlayKitRelease.pinned.version {
+            for name in ["1788400362.json", "1789086785.json", "1790904859.json"]
+            where files["signatures/macos.arm64/\(name)"] == nil {
+                throw SteamPlayError.badKit("missing Mac Steam signature \(name)")
+            }
+        }
+        for name in ["iconmaker", "appinfo", "ownlaunch"]
+        where !FileManager.default.isExecutableFile(atPath: folder.appendingPathComponent(name).path) {
+            throw SteamPlayError.badKit("helper \(name) is not executable")
+        }
+    }
+
+    private static func validateKit(_ folder: URL, record: CacheRecord) throws {
+        try validateRelease(record.release)
+        let files = try inventory(at: folder)
+        guard files == record.files else { throw SteamPlayError.badKit("cached files do not match the verified release") }
+        try validateRequiredFiles(files, in: folder, release: record.release)
     }
 
     /// Step 1: fetch the kit (NotProton payload + Valve's Windows Steam files) into Unwine's cache.
     static func download(_ release: SteamPlayKitRelease, log: LogFile,
                          progress: @escaping @Sendable (Double?) -> Void) async throws {
+        try validateRelease(release)
         if isDownloaded(release) { progress(1); return }
         try Paths.ensure(Paths.downloads)
         let total = Double(release.size + ValvePackages.totalBytes)
         let zip = Paths.downloads.appendingPathComponent("NotProton-\(release.version).zip")
-        if (try? Downloader.sha256(of: zip)) != release.sha256 || release.sha256 == nil {
+        let zipSize = (try? FileManager.default.attributesOfItem(atPath: zip.path)[.size] as? NSNumber)?.int64Value
+        if zipSize != release.size || (try? Downloader.sha256(of: zip))?.caseInsensitiveCompare(release.sha256!) != .orderedSame {
             _ = try await Downloader.fetch(release.url, to: zip, expectedBytes: release.size, sha256: release.sha256) { p in
                 progress(p.map { $0 * Double(release.size) / total })
             }
@@ -180,63 +270,133 @@ enum SteamPlayKit {
             guard (try? Downloader.sha256(of: src)) == f.sha256 else { throw SteamPlayError.badKit("Valve file \(f.dest) did not match") }
             try FileManager.default.copyItem(at: src, to: dst)
         }
+        let files = try inventory(at: out)
+        try validateRequiredFiles(files, in: out, release: release)
+        let record = CacheRecord(format: 1, release: release, files: files)
+        try JSONEncoder().encode(record).write(to: out.appendingPathComponent(cacheRecordName), options: .atomic)
         _ = try? await Shell.run(URL(fileURLWithPath: "/usr/bin/xattr"), ["-dr", "com.apple.quarantine", out.path], check: false)
         let final = kitFolder(release)
-        try? FileManager.default.removeItem(at: final)
         try Paths.ensure(SteamPlayPaths.kit)
-        try FileManager.default.moveItem(at: out, to: final)
+        let previous = SteamPlayPaths.kit.appendingPathComponent(".previous-\(UUID().uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: final.path) { try fm.moveItem(at: final, to: previous) }
+        do {
+            try fm.moveItem(at: out, to: final)
+        } catch {
+            if fm.fileExists(atPath: previous.path) { try? fm.moveItem(at: previous, to: final) }
+            throw error
+        }
+        try? fm.removeItem(at: previous)
         log.line("Steam Play kit \(release.version) ready")
     }
 
     /// The kit version whose files are in the shared folder now (written by Unwine or NotProton).
     static func stagedVersion() -> String? {
-        (try? String(contentsOf: SteamPlayPaths.support.appendingPathComponent("dylib.version"), encoding: .utf8))?
+        stagedVersion(in: SteamPlayPaths.support)
+    }
+
+    private static func stagedVersion(in support: URL) -> String? {
+        (try? String(contentsOf: support.appendingPathComponent("dylib.version"), encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Step 2: copy the kit into the folders the Steam add-on reads. Safe to repeat.
     /// Never replaces newer files (for example from a newer NotProton the user installed).
     static func stage(_ release: SteamPlayKitRelease, log: LogFile) throws {
-        let fm = FileManager.default
-        let kit = kitFolder(release)
-        let support = SteamPlayPaths.support
-        if let current = stagedVersion(), LooseVersion(current) > LooseVersion(release.version),
-           fm.fileExists(atPath: SteamPlayPaths.bridge.appendingPathComponent("x86_64-unix/lsteamclient.so").path) {
-            log.line("Steam Play files \(current) are newer than kit \(release.version); leaving them")
-            return
-        }
-        for dir in [support, SteamPlayPaths.bridge, SteamPlayPaths.signatures, SteamPlayPaths.fonts, SteamPlayPaths.runners] {
-            try Paths.ensure(dir)
-        }
-        func replace(_ src: URL, _ dst: URL) throws {
-            try Paths.ensure(dst.deletingLastPathComponent())
-            try? fm.removeItem(at: dst)
-            try fm.copyItem(at: src, to: dst)
-        }
-        for name in ["overlay-shim.dylib", "iconmaker", "appinfo"] {
-            try replace(kit.appendingPathComponent(name), support.appendingPathComponent(name))
-        }
-        for file in (try? fm.contentsOfDirectory(at: kit.appendingPathComponent("signatures/macos.arm64"), includingPropertiesForKeys: nil)) ?? [] {
-            try replace(file, SteamPlayPaths.signatures.appendingPathComponent(file.lastPathComponent))
-        }
-        try? fm.removeItem(at: SteamPlayPaths.fonts)
-        try fm.copyItem(at: kit.appendingPathComponent("fonts"), to: SteamPlayPaths.fonts)
-        for entry in bridgeMap {
-            for to in entry.to {
-                try replace(kit.appendingPathComponent(entry.from), SteamPlayPaths.bridge.appendingPathComponent(to))
-            }
-        }
-        for f in ValvePackages.files {
-            try replace(kit.appendingPathComponent("valve/\(f.dest)"), SteamPlayPaths.bridge.appendingPathComponent(f.dest))
-        }
-        try (release.version + "\n").write(to: support.appendingPathComponent("dylib.version"), atomically: true, encoding: .utf8)
-        log.line("Steam Play files staged from kit \(release.version)")
+        let changed = try stageFiles(release, kit: kitFolder(release), support: SteamPlayPaths.support)
+        log.line(changed ? "Steam Play files staged from kit \(release.version)"
+                         : "Steam Play shared files are newer than kit \(release.version); leaving them")
     }
 
-    /// Deletes cached kits other than `keep`.
+    /// Kept separate from the user's folders so a staging transaction can be exercised in a
+    /// temporary copy. Each destination is backed up until every replacement has succeeded.
+    static func stageFiles(_ release: SteamPlayKitRelease, kit: URL, support: URL) throws -> Bool {
+        let fm = FileManager.default
+        try validateRelease(release)
+        if let current = stagedVersion(in: support), LooseVersion(current) > LooseVersion(release.version) {
+            return false
+        }
+        guard let data = try? Data(contentsOf: kit.appendingPathComponent(cacheRecordName)),
+              let record = try? JSONDecoder().decode(CacheRecord.self, from: data),
+              record.format == 1, record.release == release else {
+            throw SteamPlayError.badKit("no verified cache for NotProton \(release.version)")
+        }
+        try validateKit(kit, record: record)
+
+        var items: [(source: URL, destination: URL)] = []
+        for name in ["overlay-shim.dylib", "iconmaker", "appinfo", "ownlaunch"] {
+            items.append((kit.appendingPathComponent(name), support.appendingPathComponent(name)))
+        }
+        for path in record.files.keys.sorted() where path.hasPrefix("signatures/macos.arm64/") {
+            items.append((kit.appendingPathComponent(path), support.appendingPathComponent(path)))
+        }
+        items.append((kit.appendingPathComponent("fonts", isDirectory: true),
+                      support.appendingPathComponent("fonts", isDirectory: true)))
+        for entry in bridgeMap {
+            for to in entry.to {
+                items.append((kit.appendingPathComponent(entry.from),
+                              support.appendingPathComponent("bridge/\(to)")))
+            }
+        }
+        for file in ValvePackages.files {
+            items.append((kit.appendingPathComponent("valve/\(file.dest)"),
+                          support.appendingPathComponent("bridge/\(file.dest)")))
+        }
+
+        try Paths.ensure(support)
+        let transaction = support.appendingPathComponent(".stage-\(UUID().uuidString)", isDirectory: true)
+        let staged = transaction.appendingPathComponent("new", isDirectory: true)
+        let backups = transaction.appendingPathComponent("old", isDirectory: true)
+        try Paths.ensure(transaction)
+        var keepBackups = false
+        defer { if !keepBackups { try? fm.removeItem(at: transaction) } }
+        try Paths.ensure(staged)
+        try Paths.ensure(backups)
+
+        for (index, item) in items.enumerated() {
+            try fm.copyItem(at: item.source, to: staged.appendingPathComponent(String(index)))
+        }
+        let marker = staged.appendingPathComponent(String(items.count))
+        try (release.version + "\n").write(to: marker, atomically: true, encoding: .utf8)
+        items.append((marker, support.appendingPathComponent("dylib.version")))
+
+        func exists(_ url: URL) -> Bool {
+            fm.fileExists(atPath: url.path) || (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+        }
+        var changed: [(destination: URL, backup: URL, hadOld: Bool)] = []
+        do {
+            for (index, item) in items.enumerated() {
+                try Paths.ensure(item.destination.deletingLastPathComponent())
+                let backup = backups.appendingPathComponent(String(index))
+                let hadOld = exists(item.destination)
+                if hadOld { try fm.moveItem(at: item.destination, to: backup) }
+                changed.append((item.destination, backup, hadOld))
+                try fm.moveItem(at: staged.appendingPathComponent(String(index)), to: item.destination)
+            }
+        } catch {
+            var rollbackFailed = false
+            for item in changed.reversed() {
+                if exists(item.destination) {
+                    do { try fm.removeItem(at: item.destination) } catch { rollbackFailed = true }
+                }
+                if item.hadOld {
+                    do { try fm.moveItem(at: item.backup, to: item.destination) } catch { rollbackFailed = true }
+                }
+            }
+            if rollbackFailed {
+                keepBackups = true
+                throw SteamPlayError.badKit("staging failed; previous files were kept at \(transaction.path)")
+            }
+            throw error
+        }
+        return true
+    }
+
+    /// Deletes only older cached kits; a later version may have been installed by the user.
     static func prune(keep: SteamPlayKitRelease) {
         for item in (try? FileManager.default.contentsOfDirectory(at: SteamPlayPaths.kit, includingPropertiesForKeys: nil)) ?? []
-        where item.lastPathComponent.hasPrefix("kit-") && item.lastPathComponent != kitFolder(keep).lastPathComponent {
+        where item.lastPathComponent.hasPrefix("kit-") &&
+              LooseVersion(String(item.lastPathComponent.dropFirst(4))) < LooseVersion(keep.version) {
             try? FileManager.default.removeItem(at: item)
         }
     }

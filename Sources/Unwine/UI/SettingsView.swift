@@ -30,6 +30,15 @@ struct SettingsView: View {
                         Toggle("Update by itself when needed", isOn: $model.stored.autoUpdate)
                             .onChange(of: model.stored.autoUpdate) { model.save() }
                         row("Engine", model.engine?.wineVersion ?? "Not installed")
+                        if let release = model.engine?.release {
+                            row("Graphics", release.runtimeID.replacingOccurrences(of: "-", with: " "))
+                            if LooseVersion(release.runtimeID) < LooseVersion(EngineRelease.pinned.runtimeID) {
+                                Text("New graphics files are available. Download \(EngineRelease.pinned.templateName) or newer, then choose the .tar.xz file here.")
+                                    .font(.system(size: 11)).foregroundStyle(Palette.glow)
+                            }
+                            GraphicsArchiveButtons { url in await model.importGraphics(url) }
+                                .disabled(model.isCheckingUpdates || model.engineSwitching != nil || model.steamPlaySwitchWords != nil)
+                        }
                         if let pending = model.stored.pendingEngine {
                             Text("New engine \(pending) is out. It needs a newer Unwine; your current engine keeps working.")
                                 .font(.system(size: 11)).foregroundStyle(Palette.warn)
@@ -73,8 +82,13 @@ struct SettingsView: View {
 
                     group("GPTK (Apple D3DMetal)") {
                         row("Installed", addingGPTK ? "Adding…" : model.d3dmetal?.label ?? "Not added")
-                        Text("Apple only lets you get GPTK with your own Apple ID. When Apple ships a newer one, download it and add it here.")
-                            .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                        if let installed = model.d3dmetal, installed.sortKey.lexicographicallyPrecedes(D3DMetalInstall.sortKey("4.0b4")) {
+                            Text("GPTK 4 beta 4 is available. Download it from Apple, then choose Add from Downloads.")
+                                .font(.system(size: 11)).foregroundStyle(Palette.glow)
+                        } else {
+                            Text("Download GPTK from Apple with your Apple ID, then add the file here.")
+                                .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                        }
                         HStack(spacing: 8) {
                             Button("Get GPTK from Apple") { NSWorkspace.shared.open(D3DMetalStore.appleDownloadPage) }.buttonStyle(QuietButtonStyle())
                             Button("Add from Downloads") { Task { await model.findGPTKInDownloads() } }.buttonStyle(QuietButtonStyle())

@@ -88,6 +88,19 @@ enum D3DMetalStore {
         return String(lower[range]).replacingOccurrences(of: "_beta_", with: "b")
     }
 
+    static func verifyAppleLibraries(in lib: URL, log: LogFile) async throws {
+        let external = lib.appendingPathComponent("external")
+        for (file, identifier) in [("D3DMetal.framework", "com.apple.D3DMetal"),
+                                   ("libd3dshared.dylib", "com.apple.libd3dshared"),
+                                   ("CrossArchitecture.framework", "com.apple.CrossArchitecture")] {
+            let item = external.appendingPathComponent(file)
+            if file == "CrossArchitecture.framework", !FileManager.default.fileExists(atPath: item.path) { continue }
+            let sig = try await Shell.run(URL(fileURLWithPath: "/usr/bin/codesign"),
+                ["-v", "-R=anchor apple generic and identifier \"\(identifier)\"", item.path], log: log, check: false)
+            guard sig.status == 0 else { throw D3DMetalError.badSignature }
+        }
+    }
+
     /// Imports from Apple's outer GPTK .dmg, the inner "Evaluation environment" .dmg, or an already-open folder.
     static func importToolkit(from source: URL, log: LogFile) async throws -> D3DMetalInstall {
         var mounts: [URL] = []
@@ -117,11 +130,9 @@ enum D3DMetalStore {
         let framework = lib.appendingPathComponent("external/D3DMetal.framework")
         guard FileManager.default.fileExists(atPath: framework.path) else { throw D3DMetalError.notToolkit }
 
-        // Apple's own signature must be intact; we never modify or re-sign it.
-        let sig = try await Shell.run(URL(fileURLWithPath: "/usr/bin/codesign"),
-                                      ["-v", "-R=anchor apple generic and identifier \"com.apple.D3DMetal\"", framework.path],
-                                      log: log, check: false)
-        guard sig.status == 0 else { throw D3DMetalError.badSignature }
+        // Beta 4 adds a second framework. Check each component with its own Apple
+        // identifier, including the shared library used by the Wine loader.
+        try await verifyAppleLibraries(in: lib, log: log)
 
         let plist = NSDictionary(contentsOf: framework.appendingPathComponent("Resources/version.plist"))
         let version = (plist?["CFBundleShortVersionString"] as? String) ?? "unknown"

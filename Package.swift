@@ -10,5 +10,6 @@ let package = Package(
             path: "Sources/Unwine",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(name: "UnwineTests", dependencies: ["Unwine"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
 )

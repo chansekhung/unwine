@@ -146,10 +146,10 @@ enum DownloadsCleanup {
         let fm = FileManager.default
         let items = (try? fm.contentsOfDirectory(at: Paths.downloads, includingPropertiesForKeys: [.contentModificationDateKey],
                                                  options: [.skipsHiddenFiles])) ?? []
-        // Kit folders that hold all their files (SteamPlayKit.isDownloaded reads only the version).
+        // Keep the downloads until a complete kit with a verified inventory is on disk.
         let kits = ((try? fm.contentsOfDirectory(atPath: SteamPlayPaths.kit.path)) ?? [])
             .filter { $0.hasPrefix("kit-") }.map { String($0.dropFirst(4)) }
-            .filter { SteamPlayKit.isDownloaded(SteamPlayKitRelease(version: $0, url: SteamPlayKitRelease.pinned.url, size: 0)) }
+            .filter { SteamPlayKit.cachedRelease(version: $0) != nil }
         let newestKit = kits.max { LooseVersion($0) < LooseVersion($1) }
         var onlineInstalled: Bool?     // read once, only when SteamSetup.exe is there
         var out: [(url: URL, bytes: Int64)] = []

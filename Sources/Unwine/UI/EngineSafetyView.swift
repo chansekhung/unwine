@@ -17,7 +17,7 @@ struct EngineUpdateNotices: View {
         }
         if let waiting = model.stored.deferredEngine, model.engineDownload == nil {
             HStack(spacing: 10) {
-                Text("New engine ready to download (\(DiskUse.text(waiting.totalBytes))).\(model.updateDeferralReason.map { " \($0), so Unwine waits." } ?? "")")
+                Text("New engine ready to download (\(DiskUse.text(waiting.engineSize))).\(model.updateDeferralReason.map { " \($0), so Unwine waits." } ?? "")")
                     .font(.system(size: 11)).foregroundStyle(Palette.glow)
                 Spacer()
                 Button("Update now") { Task { await model.downloadDeferredEngine() } }
@@ -56,7 +56,7 @@ struct EngineUpdateNotices: View {
         switch step {
         case .downloading: return ["Downloading the new engine…", "Wine 11 with DXMT, DXVK and KosmicKrisp", "A cut-off download goes on where it stopped"]
         case .unpacking: return ["Unpacking the new engine…", "Leaving Apple's files out"]
-        case .checking: return ["Test-starting Wine…"]
+        case .checking: return ["Checking the engine files…"]
         }
     }
 }

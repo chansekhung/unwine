@@ -14,7 +14,9 @@ struct GitHubRelease: Decodable, Sendable {
 
         var sha256: String? {
             guard let digest, digest.hasPrefix("sha256:") else { return nil }
-            return String(digest.dropFirst(7))
+            let value = digest.dropFirst(7)
+            guard value.count == 64, value.allSatisfy(\.isHexDigit) else { return nil }
+            return value.lowercased()
         }
     }
 

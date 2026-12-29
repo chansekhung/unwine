@@ -30,10 +30,10 @@ import Foundation
 /// loop gave the same result to the last digit. A program that asks for 64-bit precision (the
 /// mingw default) gets slightly different results: that is why it is a switch per game.
 enum X87Sidecar {
-    static let version = "1.9.0"
-    static let url = URL(string: "https://github.com/athei/x87sidecar/releases/download/v1.9.0/x87sidecar_entitled.tar.xz")!
-    static let size: Int64 = 181_208
-    static let sha256 = "4eed9abeeb06a75daed3935980bf849554ab964c6fe2489a5be2efb846711704"
+    static let version = "1.9.1"
+    static let url = URL(string: "https://github.com/athei/x87sidecar/releases/download/v\(version)/x87sidecar_entitled.tar.xz")!
+    static let size: Int64 = 182_608
+    static let sha256 = "30cc13fb528108bf47db7ded0745c586ac26c4883c22dbbdcf2ea12afc4ff4f6"
     static let page = URL(string: "https://github.com/athei/x87sidecar")!
     static let program = "x87sidecar_entitled"
 
@@ -102,10 +102,10 @@ enum X87Sidecar {
     static func install(log: LogFile, phase: @escaping @Sendable (Phase) -> Void) async throws {
         let fm = FileManager.default
         try Paths.ensure(tools)
-        // A quit during an earlier install leaves its stage behind, and an older pinned version is never used again.
+        // Keep the previous version for rollback and for games that are still running.
         for item in (try? fm.contentsOfDirectory(at: tools, includingPropertiesForKeys: nil)) ?? [] {
             let name = item.lastPathComponent
-            if name.hasPrefix(".x87sidecar-stage-") || (name.hasPrefix("x87sidecar-") && name != folder.lastPathComponent) {
+            if name.hasPrefix(".x87sidecar-stage-") {
                 try? fm.removeItem(at: item)
             }
         }
@@ -512,6 +512,19 @@ extension AppModel {
             log.line("x87sidecar setup failed: \(error)")
             return false
         }
+    }
+
+    /// Preserve the opt-in when an Unwine update changes its pinned x87sidecar.
+    func updateInstalledX87() async -> String? {
+        guard !X87Sidecar.isInstalled, x87Task?.status.isRunning != true,
+              let old = stored.x87Probe?.sidecarVersion,
+              LooseVersion(old) < LooseVersion(X87Sidecar.version),
+              FileManager.default.isExecutableFile(atPath: X87Sidecar.tools
+                .appendingPathComponent("x87sidecar-\(old)/\(X87Sidecar.program)").path) else { return nil }
+        let ready = await prepareX87(for: nil, again: true)
+        for (id, s) in stored.games where s.x87 { writeProfile(for: id) }
+        return ready ? "Updated x87sidecar to \(X87Sidecar.version)."
+            : "Faster x87 math is off until x87sidecar passes its check. See the game's settings."
     }
 
     /// x87sidecar's check of Rosetta again, after a macOS update. It never downloads anything. The

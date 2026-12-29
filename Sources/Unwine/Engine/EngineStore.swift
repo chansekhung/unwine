@@ -8,25 +8,33 @@ struct EngineRelease: Codable, Equatable, Sendable {
     var engineSHA256: String?
     var engineSize: Int64
     var runtimeID: String       // e.g. "Template-1.0.24"
-    var runtimeURL: URL
+    // Older Unwine builds require this field when reading an engine record after rollback.
+    var runtimeURL: URL = EngineFeed.templatePage
     var runtimeSHA256: String?
     var runtimeSize: Int64
 
     var key: String { "\(id)+\(runtimeID)" }
-    var totalBytes: Int64 { engineSize + runtimeSize }
+    var templateName: String { "\(runtimeID).tar.xz" }
     /// The two archives' names in Downloads.
-    var archiveNames: [String] { [engineURL.lastPathComponent, runtimeURL.lastPathComponent] }
+    var archiveNames: [String] { [engineURL.lastPathComponent, templateName] }
 
-    /// Tested on an M4 Pro with macOS 27.0.1 on 2026-10-19: Windows Steam renders and signs in.
+    func usingGraphics(of other: Self) -> Self {
+        var copy = self
+        copy.runtimeID = other.runtimeID
+        copy.runtimeURL = EngineFeed.templatePage
+        copy.runtimeSize = other.runtimeSize
+        copy.runtimeSHA256 = other.runtimeSHA256
+        return copy
+    }
+
     static let pinned = EngineRelease(
-        id: "WS12WineSikarugir11.0_1",
-        engineURL: URL(string: "https://github.com/Sikarugir-App/Engines/releases/download/v1.0/WS12WineSikarugir11.0_1.tar.xz")!,
-        engineSHA256: "67e29fb3d74f363af39c69ba11f9b13a79812c5db07cf4748672658e4a200a0e",
-        engineSize: 167_322_744,
-        runtimeID: "Template-1.0.24",
-        runtimeURL: URL(string: "https://github.com/Sikarugir-App/Template/releases/download/v1.0/Template-1.0.24.tar.xz")!,
-        runtimeSHA256: "4b5f89eeb9ef139936bdfad33d9b420b05ea4597cb7d63376674f7a8e171321c",
-        runtimeSize: 96_198_448
+        id: "WS12WineSikarugir11.0_2",
+        engineURL: URL(string: "https://github.com/Sikarugir-App/Engines/releases/download/v1.0/WS12WineSikarugir11.0_2.tar.xz")!,
+        engineSHA256: "647492514ed09f5e925f4a1c735ea2349586a3302ccf22ccda6ee86ff9f7d486",
+        engineSize: 167_321_064,
+        runtimeID: "Template-1.0.31",
+        runtimeSHA256: "39f8d3ee1bfbb6f106cddef7a6106159b49d4ac5427e7f138f1284e7091a81f5",
+        runtimeSize: 103_184_164
     )
 }
 
@@ -59,9 +67,11 @@ struct InstalledEngine: Codable, Equatable, Sendable {
 enum EngineError: LocalizedError {
     case broken(String)
     case rosettaMissing
+    case invalidTemplate
 
     var errorDescription: String? {
         switch self {
+        case .invalidTemplate: return "Choose the original Template-1.0.31.tar.xz or a newer release from Sikarugir. Leave it compressed."
         case .broken(let why): return "The engine is incomplete: \(why)"
         case .rosettaMissing: return "Rosetta is not installed. Unwine needs it to run Windows games."
         }
@@ -76,7 +86,8 @@ enum EngineStore {
     /// the copy that ships inside the Template, nor its closed launcher apps.
     static let runtimeExcludes = ["*/renderer/d3dmetal", "*/renderer/d3dmetal/*", "*/renderer/apple_gptk",
                                   "*/Contents/MacOS/*", "*/Configure.app", "*/Configure.app/*",
-                                  "*/drive_c", "*/drive_c/*"]
+                                  "*/drive_c", "*/drive_c/*", "*/SikarugirSdk.framework", "*/SikarugirSdk.framework/*",
+                                  "*/Contents/Resources/Scripts", "*/Contents/Resources/Scripts/*"]
 
     static func installed() -> [InstalledEngine] {
         guard let dirs = try? FileManager.default.contentsOfDirectory(at: Paths.engines, includingPropertiesForKeys: nil) else { return [] }
@@ -94,10 +105,9 @@ enum EngineStore {
         case checking
     }
 
-    /// Full install. Re-uses verified archives already in Downloads, and deletes them once the engine
-    /// passed its checks (their pinned checksums fetch them again if ever needed). `keepArchives`
-    /// leaves them for the caller, which deletes them with `removeArchives` once it keeps the engine.
-    static func install(_ release: EngineRelease, keepArchives: Bool = false, log: LogFile,
+    /// Install side by side. Keep cached downloads on request until the bridge check passes.
+    static func install(_ release: EngineRelease, template: URL? = nil, reusing current: InstalledEngine? = nil,
+                        keepArchives: Bool = false, log: LogFile,
                         progress: @escaping @Sendable (Step) -> Void) async throws -> InstalledEngine {
         try Paths.ensure(Paths.downloads)
         try Paths.ensure(Paths.engines)
@@ -107,19 +117,14 @@ enum EngineStore {
         defer { ProcessInfo.processInfo.endActivity(activity) }
 
         let engineFile = Paths.downloads.appendingPathComponent(release.engineURL.lastPathComponent)
-        let runtimeFile = Paths.downloads.appendingPathComponent(release.runtimeURL.lastPathComponent)
-        let total = Double(release.totalBytes)
-        let engineShare = Double(release.engineSize) / max(total, 1)
-
-        progress(.downloading(0))
-        try await fetchIfNeeded(release.engineURL, to: engineFile, size: release.engineSize, sha: release.engineSHA256, log: log) { p in
-            progress(.downloading(p.map { $0 * engineShare }))
+        guard release.id.wholeMatch(of: #/WS12WineSikarugir\d+\.\d+(?:_\d+)?/#) != nil,
+              release.runtimeID.wholeMatch(of: #/Template-\d+\.\d+\.\d+/#) != nil,
+              let engineSHA = release.engineSHA256, let runtimeSHA = release.runtimeSHA256 else {
+            throw EngineError.broken("Missing version or checksum.")
         }
-        try await fetchIfNeeded(release.runtimeURL, to: runtimeFile, size: release.runtimeSize, sha: release.runtimeSHA256, log: log) { p in
-            progress(.downloading(p.map { engineShare + $0 * (1 - engineShare) }))
-        }
-
-        progress(.unpacking)
+        if let existing = installed().first(where: { $0.release.key == release.key }) { return existing }
+        let reuseWine = current?.release.id == release.id && current?.release.engineSHA256 == engineSHA
+        let reuseGraphics = current?.release.runtimeID == release.runtimeID && current?.release.runtimeSHA256 == runtimeSHA
         let folder = release.key.replacingOccurrences(of: "/", with: "-")
         let final = Paths.engines.appendingPathComponent(folder, isDirectory: true)
         let stage = Paths.engines.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
@@ -127,33 +132,65 @@ enum EngineStore {
         try Paths.ensure(stage.appendingPathComponent("t"))
         defer { try? FileManager.default.removeItem(at: stage) }
 
-        try await untar(engineFile, into: stage.appendingPathComponent("e"), excludes: [], log: log)
-        try await untar(runtimeFile, into: stage.appendingPathComponent("t"), excludes: runtimeExcludes, log: log)
-
-        let wineSrc = try singleChild(of: stage.appendingPathComponent("e"))              // wswine.bundle
-        let templateApp = try singleChild(of: stage.appendingPathComponent("t"))          // Template-x.app
-        let assembled = stage.appendingPathComponent("assembled", isDirectory: true)
-        try Paths.ensure(assembled)
-        try FileManager.default.moveItem(at: wineSrc, to: assembled.appendingPathComponent("wine"))
-        try FileManager.default.moveItem(at: templateApp.appendingPathComponent("Contents"), to: assembled.appendingPathComponent("runtime"))
+        let assembled = try Paths.ensure(stage.appendingPathComponent("assembled", isDirectory: true))
+        let runtime = assembled.appendingPathComponent("runtime")
+        let wine = assembled.appendingPathComponent("wine")
+        // Check our private copy before extraction. Never move or delete the user's download.
+        if let current, reuseGraphics {
+            try FileManager.default.copyItem(at: current.runtime, to: runtime)
+        } else {
+            let source = template ?? Paths.downloads.appendingPathComponent(release.templateName)
+            let archive = stage.appendingPathComponent(release.templateName)
+            progress(.checking)
+            try await Task.detached(priority: .utility) {
+                let attrs = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                guard attrs.isRegularFile == true, attrs.isSymbolicLink != true, attrs.fileSize == Int(release.runtimeSize)
+                else { throw EngineError.invalidTemplate }
+                try FileManager.default.copyItem(at: source, to: archive)
+                guard try Downloader.sha256(of: archive) == runtimeSHA else { throw EngineError.invalidTemplate }
+            }.value
+            progress(.unpacking)
+            let unpack = stage.appendingPathComponent("t")
+            try await untar(archive, into: unpack, excludes: runtimeExcludes, log: log)
+            let app = try singleChild(of: unpack)
+            guard app.lastPathComponent == release.runtimeID + ".app" else { throw EngineError.invalidTemplate }
+            try FileManager.default.moveItem(at: app.appendingPathComponent("Contents"), to: runtime)
+        }
+        if let current, reuseWine {
+            try FileManager.default.copyItem(at: current.wineDir, to: wine)
+        } else {
+            progress(.downloading(0))
+            try await fetchIfNeeded(release.engineURL, to: engineFile, size: release.engineSize, sha: engineSHA, log: log) {
+                progress(.downloading($0))
+            }
+            progress(.unpacking)
+            let unpack = stage.appendingPathComponent("e")
+            try await untar(engineFile, into: unpack, excludes: [], log: log)
+            try FileManager.default.moveItem(at: singleChild(of: unpack), to: wine)
+        }
         _ = try? await Shell.run(URL(fileURLWithPath: "/usr/bin/xattr"), ["-dr", "com.apple.quarantine", assembled.path], check: false)
 
         progress(.checking)
         var engine = try probe(root: assembled, release: release, folder: folder)
-        try? FileManager.default.removeItem(at: final)
+        // A failed smoke test must not replace a working engine or leave a half-install.
+        if FileManager.default.fileExists(atPath: final.path) {
+            try FileManager.default.moveItem(at: final, to: stage.appendingPathComponent("incomplete"))
+        }
         try FileManager.default.moveItem(at: assembled, to: final)
+        var complete = false
+        defer { if !complete { try? FileManager.default.removeItem(at: final) } }
         engine.installedAt = Date()
 
         // Smoke test: the loader must start and report its version.
         let env = WineEnvironment.base(engine: engine, prefix: Paths.support.appendingPathComponent("probe-prefix"))
         let result = try await Shell.run(engine.wine, ["--version"], env: env, log: log, check: false)
         guard result.status == 0, result.output.lowercased().contains("wine") else {
-            try? FileManager.default.removeItem(at: final)
             if result.output.contains("Bad CPU type") { throw EngineError.rosettaMissing }
             throw EngineError.broken("wine --version failed (\(result.status)).")
         }
         let data = try JSONEncoder.unwine.encode(engine)
         try data.write(to: final.appendingPathComponent(recordName))
+        complete = true
         log.line("Engine ready: \(engine.wineVersion) [\(engine.rendererVars.joined(separator: ","))]")
         if !keepArchives { removeArchives(of: release) }
         return engine
@@ -172,8 +209,13 @@ enum EngineStore {
         for required in ["bin/wine", "bin/wineserver", "lib/wine/x86_64-unix/ntdll.so", "lib/wine/x86_64-windows/kernel32.dll"] {
             guard fm.fileExists(atPath: wineDir.appendingPathComponent(required).path) else { throw EngineError.broken("missing \(required)") }
         }
-        guard fm.fileExists(atPath: root.appendingPathComponent("runtime/SharedSupport/renderer/dxmt/wine").path) else {
-            throw EngineError.broken("missing the DXMT graphics layer")
+        for required in ["SharedSupport/renderer/dxmt/wine/x86_64-windows/d3d11.dll",
+                         "SharedSupport/renderer/dxvk3/wine/x86_64-windows/d3d9.dll",
+                         "SharedSupport/renderer/d9vk/wine/i386-windows/d3d9.dll",
+                         "Frameworks/libvulkan_kosmickrisp.dylib", "Resources/vulkan/icd.d/MoltenVK_icd.json"] {
+            guard fm.fileExists(atPath: root.appendingPathComponent("runtime/" + required).path) else {
+                throw EngineError.broken("missing \(required)")
+            }
         }
         let ntdll = try Data(contentsOf: wineDir.appendingPathComponent("lib/wine/x86_64-unix/ntdll.so"))
         let strings = asciiStrings(in: ntdll, minLength: 8)

@@ -7,8 +7,8 @@ Mac Steam, and it runs through Unwine's free engine, like Proton on a Steam Deck
 
 ## What Unwine does
 
-- Downloads a free Wine 11 engine (Gcenx's Sikarugir build) with DXMT, DXVK and the KosmicKrisp
-  Vulkan driver.
+- Downloads Wine 11 (Gcenx's Sikarugir build, revision 2) and imports DXMT, DXVK and the
+  KosmicKrisp Vulkan driver from your own Sikarugir Template archive.
 - Downloads the open Steam bridge parts from [NotProton](https://github.com/NotProtonNot/NotProton)
   and Valve's Windows Steam files, and builds a compatibility tool Mac Steam can use. It never needs
   CrossOver.
@@ -51,7 +51,7 @@ Mac Steam, and it runs through Unwine's free engine, like Proton on a Steam Deck
   Execution Prevention, a memory guard), as Windows does.
 - Faster x87 math (experimental, a switch per 32-bit game, off at first):
   [x87sidecar](https://github.com/athei/x87sidecar) (MIT, by Lifeisawful and athei) makes Rosetta run
-  the x87 math of old games much faster. Unwine downloads it (181 KB) only when you turn it on, checks
+  the x87 math of old games much faster. Unwine downloads it (183 KB) only when you turn it on, checks
   its SHA-256 and checks it with this Mac's Rosetta. macOS asks for your password once after each login.
 - Font stand-ins: Windows fonts such as Palatino Linotype use the Mac's Palatino, so launchers do not
   show blank buttons. Chinese, Japanese and Korean fonts (MS UI Gothic, SimSun, PMingLiU, Gulim and
@@ -71,7 +71,21 @@ Mac Steam, and it runs through Unwine's free engine, like Proton on a Steam Deck
 - Logs open inside Unwine, for each game and for Unwine itself, with "Copy details for a bug report"
   and "Report a problem". They stay quiet (only DXVK's and DXMT's warnings and errors) unless a game's
   Detailed logs is on.
-- Updates itself: the engine (when Unwine can bridge it), Steam Play signature files, and the app.
+- Checks for new Wine builds, Steam Play files and Unwine releases. Updates to Wine reuse the
+  graphics files on your Mac. Choose **Update Steam Play** to change the add-on and bridge together.
+
+## First setup
+
+1. Open Unwine and click **Start setup**. Click **Get Template** to open
+   [Sikarugir’s releases](https://github.com/Sikarugir-App/Template/releases).
+2. Under **Assets**, download `Template-1.0.31.tar.xz` or newer. Leave it compressed.
+   Click **Choose Template** and select the archive. Unwine verifies its checksum before
+   extracting the graphics runtime. For a newer version, it checks the release with GitHub.
+3. Unwine downloads Wine and the Steam bridge. Add your Apple toolkit if you need DirectX 12.
+   You can skip the Steam step for games and apps outside Steam.
+
+To change graphics versions later, use **Settings → Updates → Choose Template**. The same
+compatibility checks and rollback options apply as for Wine updates.
 
 ## What it needs
 
@@ -110,6 +124,10 @@ bash scripts/make-dmg.sh   # packs dist/Unwine.dmg
 
 `tools/steamplay` holds the Wine patch tools (from NotProton, GPL-3.0) and the generator for
 `Sources/Unwine/SteamPlay/NtdllRecipes.swift`.
+
+For an isolated setup test, put the original Wine and Template archives, `NotProton-1.3.3.zip`
+and the two Valve archives named in `SteamPlayKit.swift` in one folder. Run
+`scripts/test-setup.sh /path/to/folder`. The test uses a temporary home and leaves Steam.app alone.
 
 ## Licence
 

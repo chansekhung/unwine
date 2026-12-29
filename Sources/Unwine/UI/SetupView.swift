@@ -48,7 +48,7 @@ struct SetupView: View {
             Text("Set up Unwine")
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .foregroundStyle(Palette.text)
-            Text("Windows games, right inside your Mac Steam. Free. About 430 MB to download, once.")
+            Text("Windows games, right inside your Mac Steam. Free. About 445 MB to download, once.")
                 .font(.system(size: 14))
                 .foregroundStyle(Palette.muted)
                 .multilineTextAlignment(.center)
@@ -101,6 +101,8 @@ struct SetupView: View {
         case (.mac, .failed) where MacCheck.needsNewerMacOS:
             Button("Open Software Update") { MacCheck.openSoftwareUpdate() }.buttonStyle(PrimaryButtonStyle())
                 .help("macOS 15 Sequoia and newer are free in Software Update. Open Unwine again after the update.")
+        case (.engine, .needsUser), (.engine, .failed):
+            GraphicsArchiveButtons { url in await model.runSetup(template: url) }
         case (.gptk, .needsUser), (.gptk, .failed):
             Button("Get GPTK 4 from Apple") { NSWorkspace.shared.open(D3DMetalStore.appleDownloadPage) }
                 .buttonStyle(QuietButtonStyle())
@@ -185,6 +187,25 @@ private struct StepRow<Actions: View>: View {
             Text(why).font(.system(size: 12)).foregroundStyle(Palette.warn)
         case .failed(let why):
             Text(why).font(.system(size: 12)).foregroundStyle(Palette.text.opacity(0.85)).textSelection(.enabled)
+        }
+    }
+}
+
+/// Sikarugir supplies the archive to the user. Only the chosen file is opened.
+struct GraphicsArchiveButtons: View {
+    @State private var choosing = false
+    let use: (URL) async -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button("Get Template") { NSWorkspace.shared.open(EngineFeed.templatePage) }
+                .buttonStyle(QuietButtonStyle())
+                .help("Opens Sikarugir’s releases. Download the Template .tar.xz file under Assets.")
+            Button("Choose Template…") { choosing = true }
+                .buttonStyle(QuietButtonStyle())
+                .fileImporter(isPresented: $choosing, allowedContentTypes: [UTType(filenameExtension: "xz") ?? .data]) { result in
+                    if case .success(let url) = result { Task { await use(url) } }
+                }
         }
     }
 }

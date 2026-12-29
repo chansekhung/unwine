@@ -6,7 +6,7 @@ struct UnwineFix: Identifiable, Equatable, Sendable {
         case directX9       // d9vk-unwine: DXVK's DirectX 9 layer, which every DirectX 8 and 9 game uses
         case dxvk           // dxvk3-unwine: DXVK as the game's whole graphics layer
         case dep            // wine/lib/wine-unwine: 32-bit games keep DEP on
-        case vulkanMemory   // the KosmicKrisp driver copy that reports the real free memory
+        case vulkanMemory   // KosmicKrisp reports the real free memory, in its own build or Unwine's copy
         case dxmt           // dxmt-unwine: DXMT sets up its device before its first shaders
 
         var title: String {
@@ -60,8 +60,8 @@ struct HeldEngine: Codable, Equatable, Sendable {
 /// Which of Unwine's fixes are in place for an engine. RendererPatches leaves a marker next to each
 /// fixed copy it makes; this only reads those markers, through the same checks the launch code uses.
 enum PatchStatus {
-    /// Every fix, on or off, for one engine. Reads a few small files. With `explain`, a fix that is off
-    /// also gets its reason from the engine's own files, which reads checksums (slower).
+    /// Every fix, on or off, for one engine. Reads markers and the checksum of a stock KosmicKrisp
+    /// driver to recognize its upstream fix. With `explain`, checksums also identify why fixes are off.
     static func fixes(engine: InstalledEngine, explain: Bool = false) -> [UnwineFix] {
         let fm = FileManager.default
         func has(_ url: URL) -> Bool { fm.fileExists(atPath: url.path) }
@@ -80,23 +80,29 @@ enum PatchStatus {
         let depOn = RendererPatches.windowsDir("i386-windows", engine: engine).standardizedFileURL == copy.standardizedFileURL
         var depWhy = UnwineFix.Kind.dep.effect
         let ntdll = engine.wineDir.appendingPathComponent("lib/wine/i386-windows/ntdll.dll")
+        let depSHA = !depOn && explain ? (try? Downloader.sha256(of: ntdll)) : nil
+        let knownDEPBuild = depSHA.map { sha in RendererPatches.exeDecidesDEPEngines.contains { $0.cleanSHA256 == sha } } ?? false
         if !depOn {
             depWhy = !has(ntdll) ? "This engine has no 32-bit part."
-                : explain && (try? Downloader.sha256(of: ntdll)) == RendererPatches.exeDecidesDEPEngine.cleanSHA256
+                : knownDEPBuild
                     ? "Unwine could not make its fixed copy. Quit and open Unwine to try again."
                     : newBuild
         } else if explain, Runner.record()?.engineFolder == engine.folder,
                   let sha = try? Downloader.sha256(of: Runner.root.appendingPathComponent("lib/wine/i386-windows/ntdll.dll")),
-                  sha != RendererPatches.exeDecidesDEP.patchedSHA256 {
+                  !RendererPatches.exeDecidesDEPRunners.contains(where: { $0.patchedSHA256 == sha }) {
             depWhy += " Games from Steam do not have it yet. They get it when Unwine builds its Steam tool again."
         }
         out.append(UnwineFix(kind: .dep, on: depOn, why: depWhy))
 
         // KosmicKrisp loads on macOS 26 and later only. Before that, MoltenVK draws, and the fix has no use.
         let modern = ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0))
-        let vkOn = modern && RendererPatches.vulkanICD(engine: engine).lastPathComponent == "kosmickrisp_unwine_icd.json"
+        let selectedICD = modern ? RendererPatches.vulkanICD(engine: engine).lastPathComponent : ""
         let driver = engine.frameworks.appendingPathComponent(RendererPatches.vulkanDriverFile)
-        let vkWhy = vkOn ? UnwineFix.Kind.vulkanMemory.effect
+        let vkUpstream = selectedICD == "kosmickrisp_mesa_icd.json"
+            && (try? Downloader.sha256(of: driver)) == RendererPatches.vulkanUpstreamFixedSHA256
+        let vkOn = modern && (selectedICD == "kosmickrisp_unwine_icd.json" || vkUpstream)
+        let vkWhy = vkUpstream ? "This engine's KosmicKrisp has the fix already. " + UnwineFix.Kind.vulkanMemory.effect
+            : vkOn ? UnwineFix.Kind.vulkanMemory.effect
             : !modern ? "Not needed: on this macOS, games use MoltenVK. KosmicKrisp needs macOS 26 or newer."
             : !has(driver) ? "This engine has no KosmicKrisp driver."
             : explain && RendererPatches.vulkanBudgets.contains(where: { $0.cleanSHA256 == (try? Downloader.sha256(of: driver)) })

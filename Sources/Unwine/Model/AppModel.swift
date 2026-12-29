@@ -130,7 +130,7 @@ enum SetupStep: String, CaseIterable, Identifiable {
     var blurb: String {
         switch self {
         case .mac: return "Apple Silicon, Rosetta and Steam."
-        case .engine: return "Wine 11 by Gcenx (Sikarugir), with DXMT, DXVK and KosmicKrisp. About 260 MB."
+        case .engine: return "Wine 11 by Gcenx (Sikarugir), with DXMT, DXVK and KosmicKrisp. About 270 MB."
         case .steamPlayKit: return "Lets Windows games talk to your Mac Steam. NotProton's open parts plus Valve's files. About 175 MB."
         case .runner: return "Puts the engine where Steam Play can use it."
         case .gptk: return "Apple's D3DMetal for DirectX 12 games. You download it from Apple with your Apple ID."
@@ -473,7 +473,8 @@ final class AppModel {
         steamInstalled = snap.installed
         steamRunning = snap.running
         steamPlay = snap.play
-        steamPlayAddOn = snap.addOn
+        let bridgeBehind = LooseVersion(SteamPlayKit.stagedVersion() ?? "0") < LooseVersion(stored.kitVersion ?? "0")
+        steamPlayAddOn = snap.addOn == .current && bridgeBehind ? .behind : snap.addOn
         steamVersion = snap.version
         mappings = snap.mappings
         games = LocalGames.inLibraryOrder(snap.games + stored.localGames.map(LocalGames.game(from:)))
@@ -524,7 +525,7 @@ final class AppModel {
 
     // MARK: Setup
 
-    func runSetup() async {
+    func runSetup(template: URL? = nil) async {
         guard !isSettingUp else { return }
         isSettingUp = true
         defer { isSettingUp = false }
@@ -532,7 +533,7 @@ final class AppModel {
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Setting up Unwine")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         guard await checkMac() else { return }
-        guard await installEngine() else { return }
+        guard await installEngine(template: template) else { return }
         guard await installKit() else { return }
         guard await buildRunner() else { return }
         if d3dmetal == nil && !gptkSkipped {
@@ -575,27 +576,34 @@ final class AppModel {
         _ = await checkMac()
     }
 
-    func installEngine() async -> Bool {
+    func installEngine(template: URL? = nil) async -> Bool {
         if let engine {
             steps[.engine] = .done(engine.wineVersion)
             return true
         }
-        let words = ["Downloading Wine 11…", "Fetching DXMT and DXVK…", "Grabbing KosmicKrisp…", "Almost there…"]
+        let cached = Paths.downloads.appendingPathComponent(EngineRelease.pinned.templateName)
+        guard let archive = template ?? (FileManager.default.fileExists(atPath: cached.path) ? cached : nil) else {
+            steps[.engine] = .needsUser("Download \(EngineRelease.pinned.templateName) or newer from Sikarugir. Choose the .tar.xz file here without opening it. Unwine checks the file and downloads Wine.")
+            return false
+        }
+        let words = ["Downloading Wine 11…", "A cut-off download resumes where it stopped"]
         steps[.engine] = .running(0, words)
         do {
-            let installed = try await EngineStore.install(.pinned, log: log) { step in
+            let release = try await EngineFeed.matchingGraphics(archive, wine: .pinned)
+            let installed = try await EngineStore.install(release, template: archive, log: log) { step in
                 Task { @MainActor in
+                    guard self.steps[.engine]?.isRunning == true else { return }
                     switch step {
                     case .downloading(let p): self.steps[.engine] = .running(p, words)
                     case .unpacking: self.steps[.engine] = .running(nil, ["Unpacking the engine…", "Leaving Apple's files out", "Checking every part"])
-                    case .checking: self.steps[.engine] = .running(nil, ["Test-starting Wine…"])
+                    case .checking: self.steps[.engine] = .running(nil, ["Checking the engine files…"])
                     }
                 }
             }
             engine = installed
             stored.activeEngine = installed.folder
             save()
-            steps[.engine] = .done(installed.wineVersion)
+            steps[.engine] = .done(installed.label)
             return true
         } catch {
             fail(.engine, error)
@@ -604,12 +612,22 @@ final class AppModel {
     }
 
     func installKit() async -> Bool {
-        let release = SteamPlayKitRelease.pinned
+        let release = stored.kitVersion.flatMap { SteamPlayKit.cachedRelease(version: $0) }
+            .flatMap { LooseVersion($0.version) >= LooseVersion(SteamPlayKitRelease.pinned.version) ? $0 : nil }
+            ?? SteamPlayKitRelease.pinned
+        guard !Runner.isInUse() else {
+            steps[.steamPlayKit] = .needsUser("Close the game running through Steam Play, then continue setup.")
+            return false
+        }
         let words = ["Downloading the Steam bridge…", "Fetching Valve's Windows Steam files…", "Checking every file"]
         steps[.steamPlayKit] = .running(SteamPlayKit.isDownloaded(release) ? 1 : 0, words)
         do {
             try await SteamPlayKit.download(release, log: log) { p in
-                Task { @MainActor in self.steps[.steamPlayKit] = .running(p, words) }
+                Task { @MainActor in if self.steps[.steamPlayKit]?.isRunning == true { self.steps[.steamPlayKit] = .running(p, words) } }
+            }
+            guard !Runner.isInUse() else {
+                steps[.steamPlayKit] = .needsUser("Close the game running through Steam Play, then continue setup.")
+                return false
             }
             try SteamPlayKit.stage(release, log: log)
             if LooseVersion(stored.kitVersion ?? "0") < LooseVersion(release.version) { stored.kitVersion = release.version }
@@ -739,6 +757,7 @@ final class AppModel {
     /// Why Steam Play cannot be turned on or undone now, or nil when it can.
     var steamPlaySwitchBlocker: String? {
         if steamMissing { return "Install Steam first." }
+        if isCheckingUpdates || engineSwitching != nil { return "Wait for the update to finish." }
         if steamPlaySwitchWords != nil || steamRestartWords != nil { return "Unwine is working on Steam now." }
         if let name = startingSteamGame { return "\(name) is starting in Steam. Close the game first." }
         if gameRunning || busyGame != nil { return "Close your game first. Steam closes for this." }
@@ -750,13 +769,27 @@ final class AppModel {
     /// (see SteamPlaySwitch), and Steam opens again. Unwine waits until Steam Play reports back.
     func turnOnSteamPlay() async {
         if let why = steamPlaySwitchBlocker { banner = why; return }
-        guard let addOn = steamPlayKitAddOn else { banner = SteamPlaySwitch.SwitchError.noAddOn.localizedDescription; return }
+        guard let engine, let version = stored.kitVersion, let kit = SteamPlayKit.cachedRelease(version: version) else {
+            banner = "Choose Check now in Settings to download all the Steam Play files first."
+            return
+        }
+        guard LooseVersion(SteamPlayKit.stagedVersion() ?? "0") <= LooseVersion(kit.version) else {
+            banner = "NotProton has newer files on this Mac. Choose Check now in Settings before updating Steam Play."
+            return
+        }
+        let addOn = SteamPlayKit.kitFolder(kit).appendingPathComponent("notproton.dylib")
         steamPlaySwitchBlocked = false
         steamPlaySwitchWords = ["Closing Steam…"]
         defer { steamPlaySwitchWords = nil }
         guard await MacSteam.quit() else { banner = "Steam did not close. Close it yourself, then try again."; return }
-        steamPlaySwitchWords = ["Keeping a copy of Steam…", "Adding the Steam Play add-on…", "Signing Steam for this Mac…"]
         do {
+            guard !Runner.isInUse() else { throw SteamPlayError.badKit("Close your game and try again.") }
+            steamPlaySwitchWords = ["Updating the Steam bridge…"]
+            try SteamPlayKit.stage(kit, log: log)
+            if !Runner.matches(engine) {
+                try await Runner.build(engine: engine, d3dmetal: d3dmetal, log: log)
+            }
+            steamPlaySwitchWords = ["Keeping a copy of Steam…", "Adding the Steam Play add-on…", "Signing Steam for this Mac…"]
             try await SteamPlaySwitch.enable(addOn: addOn, log: log)
         } catch {
             steamPlaySwitchBlocked = (error as? SteamPlaySwitch.SwitchError) == .blocked
@@ -1996,6 +2029,11 @@ final class AppModel {
         if stored.deferredEngine != nil, updateDeferralReason == nil { due.insert(.engine) }
         // A held engine gets its new look as soon as Unwine itself updated, not up to 20 hours later.
         if let held = stored.heldEngine, held.since != appUpdater.currentVersion { due.insert(.engine) }
+        if stored.pendingEngine != nil, stored.pendingSince != appUpdater.currentVersion { due.insert(.engine) }
+        // 1.0.8 cached the dylib but left out two of the new kit's helpers.
+        if !SteamPlayKit.isDownloaded(.pinned), LooseVersion(stored.kitVersion ?? "0") <= LooseVersion(SteamPlayKitRelease.pinned.version) {
+            due.insert(.kit)
+        }
         if !due.isEmpty { await checkForUpdates(due, automatic: true) }
     }
 
@@ -2045,7 +2083,7 @@ final class AppModel {
     /// Checks `sources`. An `automatic` check waits with a big engine download while the Mac saves
     /// battery or data.
     private func checkForUpdates(_ sources: Set<UpdateSource>, automatic: Bool) async {
-        guard showsLibrary, !isSettingUp, !isCheckingUpdates, engineSwitching == nil else { return }
+        guard showsLibrary, !isSettingUp, !isCheckingUpdates, engineSwitching == nil, steamPlaySwitchWords == nil else { return }
         isCheckingUpdates = true
         defer { isCheckingUpdates = false }
         var notes: [String] = []
@@ -2054,7 +2092,9 @@ final class AppModel {
         // 1. Steam Play signature files help the add-on match new Steam builds. Only new files are added.
         if sources.contains(.kit) {
             do {
-                if let latest = try await SteamPlayKit.latestRelease(), LooseVersion(latest.version) > LooseVersion(stored.kitVersion ?? "0") {
+                if let latest = try await SteamPlayKit.latestRelease(),
+                   LooseVersion(latest.version) >= LooseVersion(stored.kitVersion ?? "0"),
+                   latest.version != stored.kitVersion || !SteamPlayKit.isDownloaded(latest) {
                     // A download and an unpack of minutes: idle sleep would cut them off.
                     let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
                                                                          reason: "Getting Steam Play files \(latest.version)")
@@ -2063,10 +2103,13 @@ final class AppModel {
                     let added = try addNewSignatures(from: latest)
                     stored.kitVersion = latest.version
                     SteamPlayKit.prune(keep: latest)
-                    notes.append(added > 0 ? "Steam Play now matches \(added) more Steam version(s)." : "Steam Play files are current.")
+                    if added > 0 { notes.append("Steam Play now matches \(added) more Steam version(s).") }
+                    await refreshSteam()
                 }
-                if case .outdated = steamPlay {
-                    notes.append("Steam updated past Steam Play's add-on. A newer add-on comes from NotProton's project; Unwine cannot put it into Steam.app.")
+                if steamPlayAddOn == .behind {
+                    notes.append("Choose Update Steam Play in Settings to apply the new add-on and bridge.")
+                } else if case .outdated = steamPlay {
+                    notes.append("The Steam Play add-on does not match this version of Steam yet.")
                 }
                 stored.updateChecked[UpdateSource.kit.rawValue] = Date()
             } catch {
@@ -2086,10 +2129,17 @@ final class AppModel {
             }
         }
 
+        // Only upgrade an existing opt-in. A first x87 download still needs the game switch.
+        if sources.contains(.engine), let note = await updateInstalledX87() { notes.append(note) }
+        if sources.contains(.engine), let engine,
+           LooseVersion(engine.release.runtimeID) < LooseVersion(EngineRelease.pinned.runtimeID) {
+            notes.append("New graphics files are available under Graphics in Settings.")
+        }
+
         // 3. Unwine itself (only when an update source is set up).
         if sources.contains(.app) {
             await appUpdater.checkAndStage()
-            if case .failed(let why) = appUpdater.status { notes.append(why) } else { stored.updateChecked[UpdateSource.app.rawValue] = Date() }
+            if case .failed(let why) = appUpdater.status { failures += 1; notes.append(why) } else { stored.updateChecked[UpdateSource.app.rawValue] = Date() }
         }
 
         // "Last checked" counts once every source had a good check.
@@ -2103,29 +2153,55 @@ final class AppModel {
         await sweepDownloads()
     }
 
-    /// Looks for a newer engine and installs it side by side. Returns what Settings should say.
-    private func checkEngine(automatic: Bool) async throws -> String? {
-        // A newer Unwine may bridge an engine that an older one could not, so it tries again once.
-        if stored.pendingEngine != nil, stored.pendingSince != appUpdater.currentVersion {
-            stored.pendingEngine = nil
-            stored.pendingRelease = nil
-            stored.pendingSince = nil
+    /// Apply a graphics archive through the same hold, game and rollback checks as Wine updates.
+    func importGraphics(_ template: URL) async {
+        guard showsLibrary, !isSettingUp, !isCheckingUpdates, engineSwitching == nil,
+              steamPlaySwitchWords == nil, let engine else { return }
+        guard stored.stagedEngine == nil else {
+            updateNote = "Close your games and Windows Steam to finish the waiting engine update first."
+            return
         }
+        isCheckingUpdates = true
+        defer { isCheckingUpdates = false }
+        do {
+            let wine = LooseVersion(engine.release.id) < LooseVersion(EngineRelease.pinned.id) ? .pinned : engine.release
+            let candidate = try await EngineFeed.matchingGraphics(template, wine: wine)
+            guard LooseVersion(candidate.runtimeID) > LooseVersion(engine.release.runtimeID) else {
+                updateNote = "Your graphics files are already this version or newer."
+                return
+            }
+            updateNote = try await checkEngine(automatic: false, graphics: (candidate, template))
+        } catch {
+            updateNote = "Graphics update failed. \(error.localizedDescription)"
+            log.line(updateNote ?? "")
+        }
+        save()
+    }
+
+    /// Looks for a newer engine and installs it side by side. Returns what Settings should say.
+    private func checkEngine(automatic: Bool, graphics: (EngineRelease, URL)? = nil) async throws -> String? {
+        // A newer Unwine may bridge an engine that an older one could not, so it tries again once.
+        let retryPending = stored.pendingEngine != nil && stored.pendingSince != appUpdater.currentVersion
         await retryHeldEngine()
         if let staged = stored.stagedEngine, EngineStore.installed().contains(where: { $0.folder == staged }) {
             return "A new engine is ready. Unwine switches to it after your games and Windows Steam close."
         }
-        guard let candidate = try await EngineFeed.newest() else { stored.deferredEngine = nil; return nil }
+        guard let engine else { return nil }
+        let candidate: EngineRelease
+        if let graphics { candidate = graphics.0 }
+        else { candidate = try await EngineFeed.newest(using: engine.release) }
         let onDisk = EngineStore.installed()
         let held = onDisk.first { $0.folder == stored.heldEngine?.folder }
-        guard candidate.key != engine?.release.key, candidate.id != stored.pendingEngine, candidate.key != stored.skippedEngine,
+        guard candidate.key != engine.release.key, retryPending || candidate.id != stored.pendingEngine,
+              graphics != nil || candidate.key != stored.skippedEngine,
               candidate.key != held?.release.key else {
             if stored.deferredEngine?.key != candidate.key { stored.deferredEngine = nil }
             return nil
         }
         let copy = onDisk.first { $0.release.key == candidate.key }    // an engine the user went back from earlier
         // Only a download waits. The deferred-download notice in Settings says so, with its Update now button.
-        if automatic, copy == nil, updateDeferralReason != nil {
+        let cached = candidate.key == EngineRelease.pinned.key && EngineFeed.hasCachedUpgrade(from: engine.release)
+        if automatic, copy == nil, !cached, updateDeferralReason != nil {
             stored.deferredEngine = candidate
             return nil
         }
@@ -2136,7 +2212,7 @@ final class AppModel {
         } else {
             engineDownload = .downloading(0)
             defer { engineDownload = nil }
-            next = try await EngineStore.install(candidate, keepArchives: true, log: log) { step in
+            next = try await EngineStore.install(candidate, template: graphics?.1, reusing: engine, keepArchives: true, log: log) { step in
                 // A late report after the install ended must not bring the progress back.
                 Task { @MainActor in if self.engineDownload != nil { self.engineDownload = step } }
             }
@@ -2148,6 +2224,11 @@ final class AppModel {
             stored.pendingRelease = candidate
             stored.pendingSince = appUpdater.currentVersion
             return "New engine \(candidate.id) needs a newer Unwine. Your current engine keeps working."
+        }
+        if retryPending {
+            stored.pendingEngine = nil
+            stored.pendingRelease = nil
+            stored.pendingSince = nil
         }
         EngineStore.removeArchives(of: candidate)
         stored.stagedEngine = next.folder
@@ -2192,7 +2273,7 @@ final class AppModel {
         // An added game that is still starting has no running bottle yet, but it uses the engine already.
         // So does a Steam game that Steam is starting (Steam runs the tool that the switch rebuilds),
         // and a program Unwine runs in a game's bottle.
-        guard !Runner.isInUse(), !OnlineSteam.isInUse, localRunning.isEmpty, localStarting.isEmpty,
+        guard steamPlaySwitchWords == nil, !Runner.isInUse(), !OnlineSteam.isInUse, localRunning.isEmpty, localStarting.isEmpty,
               steamStarting.isEmpty, !bottleProgramsRun, engineSwitching == nil else { return nil }   // waits for every game
         engineSwitching = ["Checking Unwine's fixes on the new engine…"]
         defer { engineSwitching = nil }
@@ -2216,7 +2297,7 @@ final class AppModel {
             stored.skippedEngine = nil
             await dropHeldEngine(except: next.folder)   // the engine in use now is newer than a held one
             save()
-            updateNote = "Engine updated to \(next.wineVersion)."
+            updateNote = "Engine updated to \(next.label)."
         } catch {
             log.line("engine switch failed: \(error)")
             stored.stagedEngine = nil
@@ -2262,6 +2343,7 @@ final class AppModel {
     /// on the engine, so a switch waits for them.
     var engineSwitchBlocker: String? {
         if isSettingUp { return "Setup is running. Wait for it to finish." }
+        if steamPlaySwitchWords != nil { return "Wait for Steam Play to finish." }
         if engineSwitching != nil { return "Unwine is switching engines now." }
         if isCheckingUpdates { return "Unwine is checking for updates. Wait for it to finish." }
         if let name = startingSteamGame { return "\(name) is starting in Steam. Wait for its window, then quit the game first." }
@@ -2387,30 +2469,5 @@ final class AppModel {
     func save() {
         _ = try? Paths.ensure(Paths.support)
         if let data = try? JSONEncoder.unwine.encode(stored) { try? data.write(to: Self.storeURL, options: .atomic) }
-    }
-}
-
-/// Sikarugir's engine feed: the newest engine and the matching runtime template.
-enum EngineFeed {
-    static func newest() async throws -> EngineRelease? {
-        func text(_ url: String) async throws -> String {
-            let (data, response) = try await URLSession.shared.data(from: URL(string: url)!)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw DownloadError.http((response as? HTTPURLResponse)?.statusCode ?? -1, URL(string: url)!) }
-            return String(decoding: data, as: UTF8.self)
-        }
-        let engineName = try await text("https://raw.githubusercontent.com/Sikarugir-App/Engines/main/EngineList.txt")
-            .split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces)
-        let template = try await text("https://raw.githubusercontent.com/Sikarugir-App/Template/main/NewestVersion.txt")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let engineName, engineName.hasPrefix("WS12WineSikarugir"), template.hasPrefix("Template-") else { return nil }
-        if engineName == EngineRelease.pinned.id && template == EngineRelease.pinned.runtimeID { return .pinned }
-
-        let engines = try await GitHub.releases("Sikarugir-App/Engines", limit: 3)
-        let templates = try await GitHub.releases("Sikarugir-App/Template", limit: 3)
-        guard let e = engines.flatMap(\.assets).first(where: { $0.name == "\(engineName).tar.xz" }),
-              let t = templates.flatMap(\.assets).first(where: { $0.name == "\(template).tar.xz" }),
-              e.sha256 != nil, t.sha256 != nil else { return nil }
-        return EngineRelease(id: engineName, engineURL: e.browser_download_url, engineSHA256: e.sha256, engineSize: e.size,
-                             runtimeID: template, runtimeURL: t.browser_download_url, runtimeSHA256: t.sha256, runtimeSize: t.size)
     }
 }
