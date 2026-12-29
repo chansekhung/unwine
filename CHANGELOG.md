@@ -22,6 +22,15 @@ How to keep this list. The build reads it, so follow these rules.
    commands to tag and publish.
 -->
 
+## 1.0.9 · 2026-12-29
+
+- **Setup works again.** The old graphics download is gone. Click Get Template, download Template-1.0.31.tar.xz or a newer version, then click Choose Template. Unwine checks the file and leaves your download in place.
+- **Wine 11 revision 2.** Unwine can now use the engine that 1.0.8 put on hold. It keeps your current graphics files if it needs them. You can add a newer Template in Settings.
+- **Template 1.0.31.** DirectX 9 games keep background shader building with DXVK 3.2.1. DXMT 0.81 and the Vulkan driver already have fixes that older versions needed from Unwine.
+- **Steam Play.** Setup uses NotProton 1.3.3. If you already use Steam Play, choose Update Steam Play in Settings to update the add-on and the files that let Windows games talk to Steam. Steam closes and opens again.
+- **Faster x87 math.** Version 1.9.1 of x87sidecar fixes a problem that could stop games at launch on macOS 15. The switch stays off unless you turn it on.
+- **GPTK 4 beta 4.** Unwine checks Apple's signature on the extra framework in this version. Get the disk image from Apple and add it in Settings.
+
 ## 1.0.8 · 2026-11-26
 
 - **Turn on Steam Play.** Mac Steam has no Steam Play switch, so setup could not go on. Now setup has a Turn on Steam Play button. Unwine says what changes first: it adds NotProton's open add-on to Steam.app, tells Steam to load it, and signs Steam again for this Mac. Before that, it keeps a copy of Valve's Steam.app. Undo Steam Play in Settings puts the copy back. If macOS stops the change, Unwine says how to allow it in App Management.
