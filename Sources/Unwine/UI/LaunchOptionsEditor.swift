@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The game page's "Launch options and mods": the added game's own launch options, extra NAME=value
 /// settings, DLL overrides for mod loaders and the game's language. Switches and the picker apply at
-/// once. Typed text waits for Save (or Return), and is saved when the page closes.
+/// once. Typed text waits for Save (or Return), and is saved when the page closes or Unwine quits.
 struct LaunchOptionsEditor: View {
     @Environment(AppModel.self) private var model
     let game: SteamGame
@@ -41,6 +41,8 @@ struct LaunchOptionsEditor: View {
         .onAppear(perform: load)
         .onChange(of: game.id) { load() }
         .onDisappear { if dirty { save() } }
+        // Quitting Unwine does not close the page first, so typed text is saved here too.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in if dirty { save() } }
     }
 
     private var role: String { game.localExe.flatMap(LocalGames.role(of:))?.lowercased() ?? "program" }

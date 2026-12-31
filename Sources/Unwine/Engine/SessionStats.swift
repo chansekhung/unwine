@@ -77,8 +77,8 @@ extension SessionSummary {
             // The battery overlay's cap held the game, not one the user set.
             if settings.fpsCap == nil, let strict = batteryStrict {
                 return strict
-                    ? "Low Power Mode was on or your Mac was hot, so this game started capped at \(cap) fps. To play without this cap, turn off Save battery when unplugged in Speed."
-                    : "Your Mac was on battery, so this game started capped at \(cap) fps. Plug in, or turn off Save battery when unplugged in Speed, to play without this cap."
+                    ? "Low Power Mode was on or your Mac was hot, so this game started capped at \(cap) fps. To play without this cap, set Frame rate cap to Off in Speed."
+                    : "Your Mac was on battery, so this game started capped at \(cap) fps. To play without this cap, set Frame rate cap to Off in Speed, or plug in."
             }
             // The next cap the Frame rate cap picker offers: those caps divide the screen's rate.
             if let next = Profiles.capChoices(screenHz: screenHz).first(where: { $0 > cap }), roomFor(next) {

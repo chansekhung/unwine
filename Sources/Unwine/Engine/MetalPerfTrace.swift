@@ -157,15 +157,18 @@ enum WineProcesses {
     }
 
     /// Every process whose file starts with "wine": the loader and its server, and the Steam Play
-    /// runner's copies of both (wine.decant-real, wineserver.decant-real). Only processes not in
+    /// runner's copies of both (wine.decant-real, wineserver.decant-real). The file counts, not the
+    /// process name: Wine 11 revision 2 names each process after its program ("PEAK.exe"), and a check
+    /// of the names then missed every game, so no session had numbers. Only processes not in
     /// `known` are read, so each is read once. Well under a millisecond with no Wine running.
     static func sample(known: Set<pid_t>) -> Sample {
         var pids = [pid_t](repeating: 0, count: 4096)
         let count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
-        var name = [CChar](repeating: 0, count: 64)
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         var sample = Sample()
         for pid in pids.prefix(max(0, count)) where pid > 0 {
-            guard proc_name(pid, &name, UInt32(name.count)) > 0, String(cString: name).hasPrefix("wine") else { continue }
+            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0,
+                  String(cString: path).split(separator: "/").last?.hasPrefix("wine") == true else { continue }
             sample.alive.insert(pid)
             if !known.contains(pid) { sample.read.updateValue(info(pid), forKey: pid) }
         }

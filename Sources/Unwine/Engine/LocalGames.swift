@@ -293,6 +293,7 @@ enum LocalGames {
         // installer. A Mac never reads them, so it is off, as in Online mode. The game's own DLL
         // overrides stay.
         env["WINEDLLOVERRIDES"] = LaunchOptions.overrides(env["WINEDLLOVERRIDES"], adding: "winemenubuilder.exe=d")
+        GameHelper.add(to: &env)
         return env
     }
 

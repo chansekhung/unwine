@@ -22,7 +22,9 @@ enum Runner {
     /// launch options ask for more; no WINEESYNC (this Wine has no esync).
     /// 9: wineboot, and the programs it starts, run without Faster x87 math.
     /// 10: the loader wrapper starts x87sidecar itself (`startX87`).
-    static let format = 10
+    /// 11: the game itself runs from its own app (wine.app), so macOS turns on Game Mode for it.
+    /// 12: the loader wrapper loads Unwine's game helper, and asks Unwine for a new game's settings.
+    static let format = 12
 
     /// A game's profile may turn on Faster x87 math only for a runner whose wrapper starts x87sidecar
     /// itself. An older wrapper gives Wine ROSETTA_X87_PATH, and x87sidecar then gets this shell script
@@ -42,6 +44,8 @@ enum Runner {
         /// folder moved to Unwine names the old one, so it no longer matches.
         var supportPath: String?
         var bridgeVersion: String?
+        /// The Unwine program the wrappers ask for a new game's settings. It changes when the app moves.
+        var program: String?
     }
 
     static func record() -> Record? {
@@ -59,8 +63,10 @@ enum Runner {
     static func matches(_ engine: InstalledEngine) -> Bool {
         guard isBuilt, let r = record() else { return false }
         return r.engineFolder == engine.folder && r.format == format && r.supportPath == Paths.support.path
-            && r.bridgeVersion == SteamPlayKit.stagedVersion()
+            && r.bridgeVersion == SteamPlayKit.stagedVersion() && r.program == programPath
     }
+
+    static var programPath: String { Bundle.main.executableURL?.path ?? "" }
 
     /// Any game (or Wine helper) currently running through Unwine's runner: its wineserver runs the
     /// runner's own file, which no other program has.
@@ -162,7 +168,7 @@ enum Runner {
             try fm.createSymbolicLink(at: link, withDestinationURL: d3dmetal.root.appendingPathComponent("lib"))
         }
         let record = Record(engineFolder: engine.folder, format: format, d3dmetalFolder: d3dmetal?.folder,
-                            supportPath: Paths.support.path, bridgeVersion: SteamPlayKit.stagedVersion())
+                            supportPath: Paths.support.path, bridgeVersion: SteamPlayKit.stagedVersion(), program: programPath)
         try JSONEncoder().encode(record).write(to: run.appendingPathComponent("decant/runner.json"), options: .atomic)
     }
 
@@ -279,6 +285,7 @@ enum Runner {
         profiles=\(shellQuote(profiles.path))
         app=""
         case "${STEAM_COMPAT_DATA_PATH:-}" in */compatdata/*) app="${STEAM_COMPAT_DATA_PATH##*/}" ;; esac
+        \(NewGame.wrapperLines())
         if [ -n "$app" ] && [ -r "$profiles/$app.env" ]; then . "$profiles/$app.env"
         elif [ -r "$profiles/default.env" ]; then . "$profiles/default.env"
         fi
@@ -304,8 +311,14 @@ enum Runner {
             export DYLD_INSERT_LIBRARIES="$STEAM_DYLD_INSERT_LIBRARIES"
           fi
         fi
+        \(GameHelper.wrapperLines())
         real_src="$DECANT_RUNNER/lib/wine/x86_64-unix/wine.decant-real"
         here="${0%/*}"
+        # NotProton 1.3 gives each game its own copy of the runner, with the game's app (wine.app) inside,
+        # and `wine` beside that app is a link into it. Wine starts the game through that link. A script
+        # sees the link's own path, not where it leads, so without this line the game ran from the loader
+        # beside the app: macOS then saw only Steam's small helper as the game, and Game Mode stayed paused.
+        if [ -f "$here/wine.app/Contents/MacOS/wine" ]; then here="$here/wine.app/Contents/MacOS"; fi
         real="$here/wine.decant-real"
         # Inside a per-game app bundle (made so macOS turns on Game Mode). macOS counts a process as
         # the game only when its executable is a real file inside the bundle, so the Wine loader is

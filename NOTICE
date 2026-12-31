@@ -19,3 +19,6 @@ Unwine reuses work from these projects, each under its own licence:
 - x87sidecar (MIT, Copyright (c) 2025 Lifeisawful, later work by athei; github.com/athei/x87sidecar):
   the release build x87sidecar_entitled, downloaded from its GitHub release only when the user turns
   on Faster x87 math for a game. Unwine checks its SHA-256 and does not change the program.
+- BepInEx 5 (LGPL-2.1, github.com/BepInEx/BepInEx): the mod loader that Unwine's PEAK repair
+  (Mods/PeakRoomFix) needs. Unwine downloads the release BepInEx_win_x64_5.4.23.5.zip from its GitHub
+  page only when the user turns the repair on, checks its SHA-256 and does not change its files.

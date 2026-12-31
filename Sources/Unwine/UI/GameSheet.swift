@@ -163,8 +163,17 @@ struct GameSheet: View {
                         NoticeRow(color: Palette.accent, icon: "arrow.triangle.branch",
                                   text: "This \(LocalGames.role(of: game.localExe!)?.lowercased() ?? "program") starts with the settings of \(followed.name), because the game it opens gets everything the \(LocalGames.role(of: game.localExe!)?.lowercased() ?? "program") got. To change graphics, speed or Apple extras, close this page and open \(followed.name).")
                     } else {
+                    if let words = model.batteryCapWords(game) {
+                        NoticeRow(color: Palette.glow, icon: "battery.50percent", text: words) {
+                            Button("Remove the cap") { binding(game.id, \.frameCap).wrappedValue = .off }
+                                .buttonStyle(QuietButtonStyle())
+                                .help("Sets Frame rate cap to Off for this game. It then runs at full speed on battery too, from its next start. You can change it again in Speed.")
+                        }
+                    }
                     SessionRow(game: game)
                     adviceSection(game, advice)
+
+                    if !isLocal && game.id == PeakRooms.appID { section("Playing with friends") { PeakRoomsSwitch(game: game) } }
 
                     if let ac = needsOnline { onlineSection(game, anticheat: ac) }
 
@@ -202,22 +211,22 @@ struct GameSheet: View {
                         Toggle("Tell games the CPU has AVX", isOn: binding(game.id, \.advertiseAVX))
                         hint("Some new games refuse to start without it. Rosetta handles it.")
                         if analysis?.is64Bit == false { X87Switch(game: game) }     // Faster x87 math, 32-bit games only
-                        FrameCapPicker(cap: binding(game.id, \.fpsCap))
-                        if resolved == .wined3d && s.fpsCap != nil {
+                        FrameCapPicker(cap: binding(game.id, \.frameCap))
+                        if resolved == .wined3d && s.frameCap != .off {
                             note("Unwine has no frame cap for Wine's own layer (WineD3D), so this cap does nothing for this game. Use the game's own frame limit instead.", warn: true)
-                        } else if resolved == .dxvk && analysis?.api == .dx12 && s.fpsCap != nil {
+                        } else if resolved == .dxvk && analysis?.api == .dx12 && s.frameCap != .off {
                             note("On the DXVK layer, Wine's own DirectX 12 draws this game, and Unwine cannot cap it. Use the game's own frame limit instead.", warn: true)
-                        } else if resolved == .d3dmetal && model.d3dmetal?.isVersion4 != true && s.fpsCap != nil {
+                        } else if resolved == .d3dmetal && model.d3dmetal?.isVersion4 != true && s.frameCap != .off {
                             note("D3DMetal takes a frame cap only from GPTK 4. Yours is \(model.d3dmetal?.label ?? "older"), so this cap does nothing for this game.", warn: true)
+                        } else if s.frameCap == .onBattery {
+                            note(batteryNote(game), warn: false)
                         } else if let cap = s.fpsCap, cap > Profiles.screenHz {
                             hint("Your screen shows at most \(Profiles.screenHz) frames a second, so a \(cap) fps cap saves little. Pick \(evenCaps) to save more.")
                         } else if let cap = s.fpsCap, Profiles.screenHz % max(1, cap) != 0 {
                             hint("\(cap) fps does not divide your screen's \(Profiles.screenHz) Hz, so some frames show longer than others. Pick \(evenCaps) for even motion.")
                         } else {
-                            hint("Off lets the game run as fast as it can. A cap saves battery and heat. Each value in the list divides your screen's \(Profiles.screenHz) Hz, so every frame shows for the same time.")
+                            hint("Off: the game runs as fast as it can, on power and on battery. A cap saves battery and heat. Each value in the list divides your screen's \(Profiles.screenHz) Hz, so every frame shows for the same time.")
                         }
-                        Toggle("Save battery when unplugged", isOn: binding(game.id, \.saveBatteryUnplugged))
-                        note(batteryNote(game, s), warn: false)
                         Toggle("120 fps mode (DirectX 10 and 11)", isOn: binding(game.id, \.fps120))
                         note(fps120Note(game, s, analysis, resolved), warn: s.fps120 && !fps120Works(game, s))
                         Toggle("Low latency (DXVK)", isOn: binding(game.id, \.lowLatency))
@@ -527,23 +536,15 @@ struct GameSheet: View {
         return (caps.count > 1 ? caps.dropLast().joined(separator: ", ") + " or " + last : last) + " fps"
     }
 
-    /// What "Save battery when unplugged" does for this game, for the Mac's power right now.
+    /// What a cap "on battery only" does for this game, for the Mac's power right now.
     /// PowerState is observed, so the line changes the moment the Mac is plugged in or unplugged.
-    private func batteryNote(_ game: SteamGame, _ s: GameSettings) -> String {
-        guard s.saveBatteryUnplugged else { return "Off: this game starts with the same settings on battery and on power." }
-        guard model.takesFrameCap(game) else {
-            return "Unwine has no frame cap for this game's layer, so this switch changes nothing for it. Use the game's own frame limit to save battery."
-        }
+    private func batteryNote(_ game: SteamGame) -> String {
         let power = PowerState.shared
         let hz = Profiles.screenHz
-        // Where DXVK draws (the same games Low latency reaches), it also builds fewer shaders at once.
-        let shaders = model.canLowerLatency(game) ? " DXVK builds fewer shaders at the same time, for less heat." : " Nothing else changes for this game."
         if let battery = model.batteryOverlayNow {
             let now = power.lowPowerMode ? "Low Power Mode is on" : battery.strict ? "Your Mac is hot" : "On battery now"
-            if let own = s.fpsCap { return "\(now): your own cap of \(own) fps stays.\(shaders)" }
             return "\(now): this game starts capped at \(battery.cap) fps. Plugged in, it starts as usual. A running game keeps its settings until it closes."
         }
-        if let own = s.fpsCap { return "Plugged in now. On battery, your own cap of \(own) fps stays.\(shaders)" }
         let normal = BatteryOverlay(strict: false, screenHz: hz).cap, strict = BatteryOverlay(strict: true, screenHz: hz).cap
         return "Plugged in now. On battery, this game starts capped at \(normal) fps, and at \(strict) fps in Low Power Mode or when your Mac is hot."
     }
@@ -842,7 +843,7 @@ private struct PresetCard: View {
         .buttonStyle(.plain)
         .foregroundStyle(Palette.text)
         .help(active ? "Already in use"
-              : "Sets: \(detail)\(resetsLayer ? ", and the graphics layer back to Automatic" : ""). Your own choices stay: the Metal overlay, MetalFX sharpening, Low latency, background shader building, 120 fps mode, Save battery when unplugged, Faster x87 math, Detailed logs, Display and the Experimental switch. Applies the next time the game starts.")
+              : "Sets: \(detail)\(resetsLayer ? ", and the graphics layer back to Automatic" : ""). Your own choices stay: the Metal overlay, MetalFX sharpening, Low latency, background shader building, 120 fps mode, a frame cap on battery only, Faster x87 math, Detailed logs, Display and the Experimental switch. Applies the next time the game starts.")
     }
 }
 

@@ -124,8 +124,8 @@ extension AppModel {
 
 extension GameSettings {
     /// The player's own choices, not speed or battery settings, so a preset keeps them: the Metal
-    /// overlay, MetalFX sharpening, Low latency, background shader building, 120 fps mode, Save battery
-    /// when unplugged, Faster x87 math, and the logs, display and experimental choices.
+    /// overlay, MetalFX sharpening, Low latency, background shader building, 120 fps mode, a cap
+    /// on battery only, Faster x87 math, and the logs, display and experimental choices.
     mutating func keepPlayerChoices(from other: GameSettings) {
         metalHUD = other.metalHUD
         metalFXSpatial = other.metalFXSpatial

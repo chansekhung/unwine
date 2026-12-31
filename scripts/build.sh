@@ -21,6 +21,12 @@ echo "▸ Compiling Unwine $VERSION ($BUILD) (SDK: ${SDKROOT:-default})"
 swift build -c release --arch arm64
 BIN="$(swift build -c release --arch arm64 --show-bin-path)/Unwine"
 
+# The game helper loads into Wine (x86_64) and into the Apple silicon tools of the same start (arm64).
+echo "▸ Compiling the game helper"
+HELPER="$(dirname "$BIN")/UnwineGameHelper.dylib"
+clang -dynamiclib -arch x86_64 -arch arm64 -O2 -fblocks -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=15.0 \
+  -lobjc -install_name @rpath/UnwineGameHelper.dylib -o "$HELPER" Sources/GameHelper/GameHelper.c
+
 echo "▸ Making icon"
 if [ ! -f Resources/AppIcon.icns ] || [ Resources/AppIcon.png -nt Resources/AppIcon.icns ]; then
   ICONSET="$(mktemp -d)/AppIcon.iconset"
@@ -32,12 +38,19 @@ if [ ! -f Resources/AppIcon.icns ] || [ Resources/AppIcon.png -nt Resources/AppI
   iconutil -c icns "$ICONSET" -o Resources/AppIcon.icns
 fi
 
+# PEAK's room code repair is a Windows .NET DLL. Mods/PeakRoomFix/build.sh makes it, and it is in the repo.
+MOD="Mods/PeakRoomFix"
+[ "$(shasum -a 256 < "$MOD/PeakRoomFix.cs")" = "$(cat "$MOD/source.sha256")" ] \
+  || { echo "✗ $MOD/PeakRoomFix.cs changed after its DLL was made. Run $MOD/build.sh first"; exit 1; }
+
 echo "▸ Assembling bundle"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/Unwine"
+cp "$HELPER" "$APP/Contents/Frameworks/UnwineGameHelper.dylib"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"     # the "What's new" window reads it
+cp "$MOD/PeakRoomFix.dll" "$APP/Contents/Resources/PeakRoomFix.dll"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

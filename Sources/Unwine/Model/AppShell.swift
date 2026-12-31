@@ -51,6 +51,21 @@ enum OpenedFiles {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) { OpenedFiles.receive(urls) }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NotificationCenter.default.addObserver(self, selector: #selector(sheetOpens), name: NSWindow.willBeginSheetNotification, object: nil)
+    }
+
+    /// macOS refuses to quit an app while a sheet is open, unless the sheet says it may. Unwine's pages (a
+    /// game, Settings, the logs) are sheets, so Quit, a restart of the Mac and Unwine's own update did
+    /// nothing until the page was closed. Nothing is lost: pages save each change at once, typed launch
+    /// options are saved as Unwine quits, and a question that nobody answered counts as Cancel.
+    @objc private func sheetOpens(_ note: Notification) {
+        guard let window = note.object as? NSWindow else { return }
+        DispatchQueue.main.async {              // the sheet joins `sheets` only after this notification
+            for sheet in window.sheets { sheet.preventsApplicationTerminationWhenModal = false }
+        }
+    }
 }
 
 /// Facts about this Mac that no button in Unwine can change.

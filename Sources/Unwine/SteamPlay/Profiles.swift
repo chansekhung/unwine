@@ -15,7 +15,7 @@ struct GameSettings: Codable, Equatable, Sendable {
     var lowLatency = false              // DXVK's latency sleep, a Reflex-like wait before the game reads input
     var asyncShaders = true             // DirectX 8/9: build new shaders in the background, never stop the game for one
     var fps120 = false                  // 120 fps mode: DXMT paces DirectX 10/11 games to the screen's refresh, not a 60 Hz game mode
-    var saveBatteryUnplugged = true     // on battery, in Low Power Mode or hot: the profile gets the battery overlay
+    var saveBatteryUnplugged = false    // the cap "on battery only": on battery, in Low Power Mode or hot, the profile gets the battery overlay
     var maxTessFactor: Int? = nil       // DXMT: the most tessellation a DirectX 11 game gets (4 to 64); nil = the game's own
     // Logs, display and renderer extras. The display values go into the game's closed bottle (BottlePrep).
     var detailedLogs = false            // Wine's error lines and DXVK's and DXMT's notes in the logs (quiet otherwise)
@@ -28,6 +28,25 @@ struct GameSettings: Codable, Equatable, Sendable {
     // Faster x87 math (x87sidecar group)
     var x87 = false                     // Faster x87 math: x87sidecar speeds up a 32-bit game's x87 math under Rosetta
     var x87PreciseFaults = false        // set by Unwine after the game stopped on an x87 fault (X87_PRECISE_FAULTS=1)
+}
+
+/// The one choice about the frame rate. Until 1.0.9, a cap on battery was a second switch, on by itself:
+/// "Frame rate cap: Off" still gave 60 fps on battery, and nothing said so before the game ran.
+enum FrameCap: Hashable, Sendable {
+    case off                // never a cap, also on battery
+    case onBattery          // BatteryOverlay's cap while the Mac saves battery, none plugged in
+    case fps(Int)           // always this cap
+}
+
+extension GameSettings {
+    var frameCap: FrameCap {
+        get { fpsCap.map(FrameCap.fps) ?? (saveBatteryUnplugged ? .onBattery : .off) }
+        set {
+            fpsCap = nil
+            saveBatteryUnplugged = newValue == .onBattery
+            if case .fps(let cap) = newValue { fpsCap = cap }
+        }
+    }
 }
 
 /// The HDR choice in a game's Display section. DXMT gives a game HDR by itself when the Mac screen shows
@@ -83,7 +102,7 @@ extension GameSettings {
 }
 
 /// What a launch profile changes while the Mac saves battery (on battery, in Low Power Mode or
-/// hot), for a game with "Save battery when unplugged" on. Plugged in, a profile has none of it.
+/// hot), for a game whose frame rate cap is "on battery only". Plugged in, a profile has none of it.
 /// Unwine writes the profiles again when the power changes, and games read them at every start,
 /// so this works for games started from Mac Steam too.
 struct BatteryOverlay: Equatable, Sendable {

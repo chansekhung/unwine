@@ -132,7 +132,9 @@ enum Advisor {
             tips.append(Tip(kind: .info, text: "This game has DLSS. Best battery turns on MetalFX for DLSS. Set the game to DLSS to get the gain."))
         }
         if let summary = digest?.summary {
-            tips.append(Tip(kind: .info, text: "Highball notes: \(summary)", link: highball?.url))
+            // Notes from a run on a layer Unwine does not pick say so, or they read as advice against it.
+            let run = pick.passedOver.map { " (its run used \($0))" } ?? ""
+            tips.append(Tip(kind: .info, text: "Highball notes\(run): \(summary)", link: highball?.url))
         }
 
         let base = analysis != nil ? "Unwine's file check" : "Unwine's default"
@@ -170,13 +172,43 @@ enum Advisor {
         var reason: String
         var fromHighball: Bool
         var needsGPTK = false       // D3DMetal is the better layer, and only a GPTK import is missing
+        var passedOver: String? = nil   // the layer Highball lists, when Unwine picks another one
     }
 
-    /// Highball's suggested layer wins, unless it is unusable here. Then the game's own files decide.
+    /// What the game draws with decides, because each layer is made for certain versions of DirectX.
+    /// Highball comes second. Its list says which layer a game ran on, often only its own default, and
+    /// seldom that another layer is worse. So it decides where its word adds something: a DirectX 8 or 9
+    /// game, a game whose API Unwine cannot tell, a choice between layers that both suit the game, and
+    /// notes that say outright to use that layer.
     private static func pickRenderer(api: GraphicsAPI, analysis: GameAnalysis?, highball: HighballGame?,
                                      hasD3DMetal: Bool) -> Pick {
         let byFiles = rendererFromFiles(api: api, analysis: analysis, hasD3DMetal: hasD3DMetal)
         guard let highball, !highball.status.isBlocked, let wanted = highball.renderer?.lowercased() else { return byFiles }
+
+        func passOver(_ layer: String, _ why: String) -> Pick {
+            var pick = byFiles
+            pick.reason += " Highball lists \(layer) for this game, but \(why)"
+            pick.passedOver = layer
+            return pick
+        }
+        // D3DMetal is the layer for this DirectX 12 game, here already or one download away.
+        let wantsD3DMetal = byFiles.renderer == .d3dmetal || byFiles.needsGPTK
+        let names = ["dxvk": "DXVK", "vkd3d": "vkd3d", "wined3d": "WineD3D", "dxmt": "DXMT"]
+        if let layer = names[wanted] {
+            switch api {
+            case .dx12 where wantsD3DMetal && wanted == "dxmt":
+                // Many games have DirectX 11 as well, and DXMT runs that. Only the engine's own list can
+                // say that this one starts on DirectX 12.
+                if analysis?.engineAPIs?.first == .dx12 { return passOver(layer, "DXMT is made for DirectX 10 and 11.") }
+            case .dx12 where wantsD3DMetal:
+                return passOver(layer, wanted == "dxvk" ? "DXVK has no DirectX 12." : "that is a longer way to Metal than D3DMetal.")
+            case .dx11, .dx10:
+                if wanted != "dxmt", !HighballNotes.favors(wanted, over: "dxmt", in: highball.notes) {
+                    return passOver(layer, "its notes do not say that DXMT is worse. DXMT goes straight to Metal.")
+                }
+            default: break
+            }
+        }
 
         // Only a tested entry says "tested". Highball's page recommends a layer even for games that fail.
         func said(_ layer: String, then more: String = "") -> String {
@@ -185,14 +217,22 @@ enum Advisor {
             return first + more
         }
         switch wanted {
-        case "dxmt": return Pick(renderer: .dxmt, reason: said("DXMT"), fromHighball: true)
+        case "dxmt":
+            // Both agree: say why the layer suits the game, not only that somebody used it.
+            if api == .dx11 || api == .dx10 {
+                let too = highball.status == .verifiedLocal ? " Highball tested it on a real Mac with DXMT too." : " Highball lists DXMT too."
+                return Pick(renderer: .dxmt, reason: byFiles.reason + too, fromHighball: true)
+            }
+            return Pick(renderer: .dxmt, reason: said("DXMT"), fromHighball: true)
         case "dxvk": return Pick(renderer: .dxvk, reason: said("DXVK"), fromHighball: true)
         case "wined3d": return Pick(renderer: .wined3d, reason: said("WineD3D"), fromHighball: true)
         case "vkd3d":
             return Pick(renderer: .dxvk, reason: said("vkd3d (DirectX 12 over Vulkan)", then: " DXVK is Unwine's closest match."), fromHighball: true)
         case "d3dmetal":
             let is64 = analysis?.is64Bit ?? true
-            if hasD3DMetal && is64 { return Pick(renderer: .d3dmetal, reason: said("D3DMetal"), fromHighball: true) }
+            if hasD3DMetal && is64 {
+                return Pick(renderer: .d3dmetal, reason: api == .dx12 ? byFiles.reason + " Highball lists D3DMetal too." : said("D3DMetal"), fromHighball: true)
+            }
             let why = is64 ? "Apple's Game Porting Toolkit is not added yet"
                            : "this game is 32-bit and D3DMetal runs 64-bit games only"
             return Pick(renderer: byFiles.renderer, reason: "Highball suggests D3DMetal, but \(why). Unwine uses \(byFiles.renderer.title) instead.",
@@ -221,19 +261,21 @@ enum Advisor {
         let renderer = Profiles.resolve(.auto, analysis: analysis, hasD3DMetal: hasD3DMetal)
         let reason: String
         var needsGPTK = false
+        // A Unity game's own list says what it starts on. For others, the files are the best clue.
+        let kind = analysis?.engineAPIs != nil ? "This \(analysis?.engine ?? "Unity") game starts on \(api.label)." : "\(api.label) game."
         switch api {
         case .dx12:
             // DXVK has no DirectX 12. On its layer, Wine's own DirectX 12 part (vkd3d) draws over Vulkan.
             let fallback = "Wine's own DirectX 12 part tries to run it over Vulkan, because DXVK has no DirectX 12. The game may run slowly or not start."
             if renderer == .d3dmetal {
-                reason = "DirectX 12 game. D3DMetal is Apple's layer for it."
+                reason = "\(kind) D3DMetal is Apple's layer for it, and turns it straight into Metal."
             } else if analysis?.is64Bit == false {
                 reason = "DirectX 12 game, but it is 32-bit, and D3DMetal runs 64-bit games only. \(fallback)"
             } else {
-                reason = "DirectX 12 game. Apple's D3DMetal runs it best. It comes in GPTK 4, which is not added yet. Until then, \(fallback)"
+                reason = "\(kind) Apple's D3DMetal runs it best. It comes in GPTK 4, which is not added yet. Until then, \(fallback)"
                 needsGPTK = true
             }
-        case .dx11: reason = "DirectX 11 game. DXMT translates it straight to Metal."
+        case .dx11: reason = "\(kind) DXMT translates it straight to Metal."
         case .dx10: reason = "DirectX 10 game. DXMT handles DirectX 10 and 11."
         case .dx9: reason = "DirectX 9 game. The DXMT profile also carries DXVK's DirectX 9 layer, which runs it."
         case .dx8: reason = "DirectX 8 game. The DXMT profile also carries DXVK's DirectX 9 layer, the closest match."
@@ -352,6 +394,22 @@ enum HighballNotes {
     }
 
     private static let memo = Memo()
+
+    /// True when the notes tell people to use `layer`, or say it beats `other`: "Use DXVK.", "on DXVK
+    /// only", "much better than DXMT". A report that only says the game ran on it is not that.
+    static func favors(_ layer: String, over other: String, in notes: String) -> Bool {
+        sentences(notes).contains { sentence in
+            let text = sentence.lowercased().replacingOccurrences(of: "wine's own direct3d", with: "wined3d")
+            let w = words(in: text).words
+            return w.indices.contains { i in
+                guard w[i] == layer else {
+                    return w[i] == other && i >= 2 && w[i - 1] == "than" && ["better", "faster", "smoother"].contains(w[i - 2]) && w.contains(layer)
+                }
+                let before = i > 0 ? w[i - 1] : "", before2 = i > 1 ? w[i - 2] : "", after = i + 1 < w.count ? w[i + 1] : ""
+                return (before == "use" && i == 1) || after == "only" || before == "only" || (before2 == "only" && before == "on")
+            }
+        }
+    }
 
     static func read(_ notes: String, summaryLimit: Int = 220, warningLimit: Int = 300) -> NoteDigest {
         let all = sentences(notes)

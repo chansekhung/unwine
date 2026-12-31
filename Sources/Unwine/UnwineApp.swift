@@ -1,10 +1,11 @@
 import SwiftUI
 
 /// Unwine's start. A copy of Unwine inside a Windows app's own Mac app (MacApps) runs as that app's
-/// launcher; everything else is Unwine.
+/// launcher. With `--prepare-game`, it reads a new game's files and ends (NewGame). Everything else is Unwine.
 @main
 enum UnwineMain {
     static func main() {
+        if let game = NewGame.requested { NewGame.run(game) }
         if MacAppLauncher.isLauncher { MacAppLauncher.run() } else { UnwineApp.main() }
     }
 }

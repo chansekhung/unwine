@@ -35,6 +35,9 @@ struct GameAnalysis: Codable, Sendable, Equatable {
     var fingerprint: String? = nil
     /// How much of a 32-bit game's math is x87, read from its code. Nil for 64-bit games.
     var mathMix: MathMix? = nil
+    /// The engine's own list of graphics APIs, first choice first (Unity games). Then `api` is what the
+    /// game really starts on, not a guess from its files. Nil for other engines.
+    var engineAPIs: [GraphicsAPI]? = nil
     /// The program looks like an app (a tool with file dialogs, a .NET or MFC window app), not a game.
     /// Nil on analyses made before Unwine 1.0.6. The user's own choice (LocalGameRecord.kind) wins.
     var looksLikeApp: Bool? = nil
@@ -58,6 +61,7 @@ extension GameAnalysis {
         fingerprint = try? c.decodeIfPresent(String.self, forKey: .fingerprint)
         mathMix = try? c.decodeIfPresent(MathMix.self, forKey: .mathMix)
         looksLikeApp = try? c.decodeIfPresent(Bool.self, forKey: .looksLikeApp)
+        engineAPIs = try? c.decodeIfPresent([GraphicsAPI].self, forKey: .engineAPIs)
     }
 }
 
@@ -96,8 +100,8 @@ private extension Character {
 enum GameAnalyzer {
     /// Bump when detection changes, so games analysed by an older Unwine are looked at again.
     /// 4: DLSS, and the fingerprint that replaced the 7-day timer. 5: the x87 share of 32-bit games.
-    /// 6: game or app.
-    static let version = 6
+    /// 6: game or app. 7: a Unity game's own list of graphics APIs.
+    static let version = 7
 
     /// Files that only games carry: store SDKs (Steam, GOG Galaxy, Epic Online Services).
     private static let storeFiles: Set<String> = ["steam_api.dll", "steam_api64.dll", "steam_appid.txt", "galaxy.dll",
@@ -328,6 +332,11 @@ enum GameAnalyzer {
         // on DirectX 9, so the highest import would be wrong. The DX9 layer is the one it really uses.
         if engine == "Source", hasShaderAPIDX9 { api = .dx9 }
 
+        // A Unity game says itself what it starts on. Its files alone cannot: one with DirectX 12
+        // second in its list ships the same DirectX 12 file as one that starts on it.
+        let engineAPIs = engine == "Unity" ? UnityGraphics.apis(installDir: installDir, mainExe: mainExe) : nil
+        if let first = engineAPIs?.first { api = first }
+
         // Engines like Source keep almost all their code in DLLs (Left 4 Dead 2's exe is a small
         // launcher), so the biggest ones are read with the program. Only DLLs beside the program or in
         // a bin or System folder count (RPG Maker VX Ace keeps its whole engine in System/RGSS301.dll):
@@ -355,6 +364,6 @@ enum GameAnalyzer {
 
         let main = candidates.first.map { String($0.url.path.dropFirst(installDir.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
         return GameAnalysis(api: api, is64Bit: is64, mainExe: main, antiCheat: antiCheat.sorted(), engine: engine,
-                            analyzedAt: Date(), analyzerVersion: version, hasDLSS: hasDLSS, mathMix: mathMix, looksLikeApp: looksLikeApp)
+                            analyzedAt: Date(), analyzerVersion: version, hasDLSS: hasDLSS, mathMix: mathMix, engineAPIs: engineAPIs, looksLikeApp: looksLikeApp)
     }
 }

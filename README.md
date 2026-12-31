@@ -15,17 +15,17 @@ Mac Steam, and it runs through Unwine's free engine, like Proton on a Steam Deck
 - Imports Apple's D3DMetal (Game Porting Toolkit 4) from your own download from Apple, for DirectX 12.
 - Reads each game's files to pick the graphics layer: D3DMetal for DirectX 12, DXMT for DirectX 10/11,
   DXVK for DirectX 9.
-- Per-game advice: the best layer (from tested Highball reports first, then the game's files), a
-  "Best speed" and a "Best battery" setting set, and tips such as resolution limits for 32-bit games.
+- Per-game advice: the best layer (from the DirectX version the game starts on, then tested Highball
+  reports), a "Best speed" and a "Best battery" setting set, and tips such as resolution limits for 32-bit games.
 - Per-game settings: graphics layer, msync, AVX, Metal HUD, MetalFX sharpening (DXMT, DirectX 10/11),
   MetalFX for DLSS games, GPTK 4 Metal 4 mode, frame cap, Low latency (DXVK's Reflex-like latency
   sleep, for DirectX 8/9 games and the DXVK layer), background shader building (DirectX 8/9) and a
   120 fps mode (DXMT, for games that ask for 60 Hz on a faster screen). Your own choices always win:
   the advisor only suggests, and nothing is locked.
-- Automatic battery mode: on battery, in Low Power Mode or when the Mac is hot, games start with a
-  60 fps cap (40 fps in Low Power Mode or heat) and without 120 fps mode. Plugged in, nothing changes.
-  Each game has a switch, your own frame cap always stays, and games you start from Mac Steam get it
-  too while Unwine is open.
+- Frame rate cap: Off (the start value), always a cap you pick, or "60 fps on battery only". With the
+  last one, games start with a 60 fps cap on battery (40 fps in Low Power Mode or when the Mac is hot)
+  and without 120 fps mode. Plugged in, nothing changes. Games you start from Mac Steam get it too while
+  Unwine is open.
 - Add game: any Windows program outside Steam, by its .exe or its folder. Each one gets its own Wine
   bottle and the same per-game settings. Programs from one game folder (a launcher and its game)
   share one bottle, so the launcher's settings reach the game. Right-click a game to play, quit, rename
@@ -53,6 +53,12 @@ Mac Steam, and it runs through Unwine's free engine, like Proton on a Steam Deck
   [x87sidecar](https://github.com/athei/x87sidecar) (MIT, by Lifeisawful and athei) makes Rosetta run
   the x87 math of old games much faster. Unwine downloads it (183 KB) only when you turn it on, checks
   its SHA-256 and checks it with this Mac's Rosetta. macOS asks for your password once after each login.
+- PEAK, join friends at any time (a switch on PEAK's page, off at first): PEAK loads only its map pack
+  of the day, so a room code of a friend who already plays on another map can end in a 200-second wait
+  and an error, on Windows too. Unwine's small mod (Mods/PeakRoomFix) loads the friend's map first and
+  shows your room code in the pause menu. It needs [BepInEx 5](https://github.com/BepInEx/BepInEx)
+  (LGPL-2.1). Unwine downloads it (639 KB) only when you turn this on, checks its SHA-256, and takes it
+  out again when you turn this off, unless another mod uses it.
 - Font stand-ins: Windows fonts such as Palatino Linotype use the Mac's Palatino, so launchers do not
   show blank buttons. Chinese, Japanese and Korean fonts (MS UI Gothic, SimSun, PMingLiU, Gulim and
   others) use the Mac's PingFang, Hiragino, Songti and Apple SD Gothic Neo, so dialogs in those
@@ -65,6 +71,10 @@ Mac Steam, and it runs through Unwine's free engine, like Proton on a Steam Deck
 - macOS Game Mode turns on for games in fullscreen: Steam Play games, added games, and Online mode
   games (a switch in Settings).
 - Games come to the front when they open, also with Stage Manager on.
+- One pointer in games: when macOS puts its own pointer over the game (for example after a notification),
+  Unwine puts the game's pointer back. Sound and microphone follow the Mac when you plug in or pull out
+  earphones. A small helper inside the game's Wine process does both. Online mode does not use it. To
+  turn it off for one game, add `UNWINE_GAME_HELPER=0` to its extra settings.
 - Storage in Settings shows what the engines, bottles, shader caches and downloads use, and cleans up
   safely: leftover downloads, the bottles of removed games (to the Trash), old GPTK copies and saved
   shaders. Each download is deleted once it is installed.

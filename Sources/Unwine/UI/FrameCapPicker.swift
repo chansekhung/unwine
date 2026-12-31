@@ -4,18 +4,19 @@ import SwiftUI
 /// frame shows for the same time. A saved cap that is not one of them (picked on another screen, or
 /// by a preset) stays in the list, so the picker never shows a blank.
 struct FrameCapPicker: View {
-    @Binding var cap: Int?
+    @Binding var cap: FrameCap
 
     var body: some View {
         Picker("Frame rate cap", selection: $cap) {
-            Text("Off").tag(Int?.none)
-            ForEach(choices, id: \.self) { Text("\($0) fps").tag(Int?.some($0)) }
+            Text("Off").tag(FrameCap.off)
+            Text("\(BatteryOverlay(strict: false, screenHz: Profiles.screenHz).cap) fps on battery only").tag(FrameCap.onBattery)
+            ForEach(choices, id: \.self) { Text("\($0) fps").tag(FrameCap.fps($0)) }
         }
     }
 
     private var choices: [Int] {
         var list = Profiles.capChoices()
-        if let cap, !list.contains(cap) { list.append(cap) }
+        if case .fps(let own) = cap, !list.contains(own) { list.append(own) }
         return list.sorted()
     }
 }

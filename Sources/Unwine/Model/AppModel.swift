@@ -45,6 +45,7 @@ struct StoredState: Codable {
     var favourites: Set<Int> = []           // games in the Favourites shelf at the top of the library
     var hiddenGames: Set<Int> = []          // games the user hid; "Hidden games" under the grid shows them
     var withoutSteam = false                // setup finished without Mac Steam, for games added by their .exe
+    var oneFrameCap = true                  // Frame rate cap and the old Save battery switch are one choice (1.0.10)
     // Faster x87 math (x87sidecar group)
     var x87Probe: X87Probe?                 // x87sidecar's last check of Rosetta, and the macOS build it ran on
 
@@ -94,6 +95,14 @@ struct StoredState: Codable {
         favourites = (try? c.decodeIfPresent(Set<Int>.self, forKey: .favourites)) ?? []
         hiddenGames = (try? c.decodeIfPresent(Set<Int>.self, forKey: .hiddenGames)) ?? []
         withoutSteam = (try? c.decodeIfPresent(Bool.self, forKey: .withoutSteam)) ?? false
+        // Until 1.0.9 "Save battery when unplugged" was on by itself, so games with the cap set to Off got
+        // 60 fps on battery. What the cap said counts now. Sessions that ran without the battery cap follow,
+        // or their tip would say that the user changed the settings.
+        if (try? c.decodeIfPresent(Bool.self, forKey: .oneFrameCap)) != true {
+            defaults.saveBatteryUnplugged = false
+            games = games.mapValues { var s = $0; s.saveBatteryUnplugged = false; return s }
+            sessions = sessions.mapValues { var s = $0; if s.batteryStrict == nil { s.settings.saveBatteryUnplugged = false }; return s }
+        }
         // Faster x87 math (x87sidecar group). An unreadable check counts as none: x87sidecar checks
         // Rosetta again before a game uses it.
         x87Probe = try? c.decodeIfPresent(X87Probe.self, forKey: .x87Probe)
@@ -327,6 +336,11 @@ final class AppModel {
     var x87Task: X87Task?               // x87sidecar being downloaded or checked, or why that failed
     var x87Rechecked = false            // x87sidecar's check after a macOS update already ran this time
 
+    // Join friends at any time, for PEAK (see Engine/PeakRooms.swift)
+    var peakRoomsTask: StepStatus?      // the repair being added, or why that failed
+    var peakRoomsChange = 0             // goes up when Unwine changed PEAK's folder
+    @ObservationIgnored var peakRoomsRefreshed = false
+
     var stored = StoredState()
     let log = LogFile("unwine.log")
     private var started = false
@@ -361,6 +375,8 @@ final class AppModel {
         engine = engines.first { $0.folder == stored.activeEngine } ?? engines.first
         d3dmetal = D3DMetalStore.installed().first
         if let engine { RendererPatches.prepare(engine: engine, log: log) }
+        GameHelper.install(log: log)
+        NewGame.forgetAsked()
         OnlineSteam.gameModeForGames = stored.onlineGameMode
         OnlineSteam.highResolution = stored.onlineHighResolution
         OnlineSteam.fillScreen = stored.onlineFillScreen
@@ -486,6 +502,7 @@ final class AppModel {
         if !online.inUse, stored.onlineEnvHash != nil, !onlineBusy { stored.onlineEnvHash = nil; stored.onlineEnv = nil; save() }
         reopenMacSteamIfOnlineEnded()
         await refreshRunState()
+        refreshPeakRooms()
         watchSessions()     // macOS 27: note each game's Wine processes, read the session once they end
         steamChecked = true
     }
@@ -897,8 +914,8 @@ final class AppModel {
 
     func resolvedRenderer(for game: SteamGame) -> Renderer { renderer(for: game.id) }
 
-    /// The layer a game really runs on. "Automatic" follows the advice: a layer people
-    /// tested in Highball first, then what the game's own files say.
+    /// The layer a game really runs on. "Automatic" follows the advice: what the game draws with
+    /// first, then what people found in Highball (Advisor.pickRenderer).
     func renderer(for id: Int) -> Renderer {
         let choice = settings(for: id).renderer
         guard choice == .auto else { return Profiles.resolve(choice, analysis: stored.analyses[id], hasD3DMetal: d3dmetal != nil) }
@@ -924,7 +941,7 @@ final class AppModel {
 
     /// Applies one of the advisor's setting sets. The layer goes back to Automatic (which is the
     /// advised layer). The Metal overlay, MetalFX sharpening, Low latency, background shader building,
-    /// 120 fps mode, Save battery when unplugged, Faster x87 math and the logs, display and experimental
+    /// 120 fps mode, a cap on battery only, Faster x87 math and the logs, display and experimental
     /// choices stay as the user set them: they are the user's choices, not speed or battery settings.
     func apply(_ preset: Preset, to game: SteamGame) {
         let now = settings(for: game.id)
@@ -977,6 +994,20 @@ final class AppModel {
         let r = renderer(for: game.id)
         return r != .wined3d && !(r == .d3dmetal && d3dmetal?.isVersion4 != true)
             && !(r == .dxvk && stored.analyses[game.id]?.api == .dx12)
+    }
+
+    /// The frame cap the battery saver gives this game now, or gave it when it started, in words. Nil
+    /// when the game has no such cap. The game's own menu cannot show it: there it looks as if V-Sync
+    /// or the frame limit does not work.
+    func batteryCapWords(_ game: SteamGame) -> String? {
+        let s = settings(for: game.id)
+        guard s.saveBatteryUnplugged, s.fpsCap == nil, takesFrameCap(game) else { return nil }
+        if let run = sessionWatch.running[game.id], let strict = run.batteryStrict {
+            let cap = BatteryOverlay(strict: strict, screenHz: Profiles.screenHz).cap
+            return "This game started while your Mac saved battery, so it runs at \(cap) fps at most until you close it. V-Sync and the limit in the game's menu do not change that."
+        }
+        guard let battery = batteryOverlayNow else { return nil }
+        return "\(PowerState.shared.reason ?? "Your Mac saves battery"), so this game starts at \(battery.cap) fps at most. V-Sync and the limit in the game's menu do not change that."
     }
 
     /// "New games start with" in Settings. Best battery leaves its marks in the settings for new
@@ -1952,7 +1983,7 @@ final class AppModel {
 
     // MARK: Battery mode
 
-    /// The overlay a game with "Save battery when unplugged" gets now, or nil while the Mac does not
+    /// The overlay a game with a cap "on battery only" gets now, or nil while the Mac does not
     /// save battery (plugged in, not in Low Power Mode, not hot).
     var batteryOverlayNow: BatteryOverlay? {
         let power = PowerState.shared
@@ -1989,7 +2020,7 @@ final class AppModel {
         let now = batteryOverlayNow
         guard now != powerSeen else { return }
         powerSeen = now
-        log.line(now.map { "Saving battery (\($0.strict ? "Low Power Mode or heat" : "on battery")): games without their own cap start at \($0.cap) fps" }
+        log.line(now.map { "Saving battery (\($0.strict ? "Low Power Mode or heat" : "on battery")): games with a cap on battery only start at \($0.cap) fps" }
                  ?? "Not saving battery: games start with their own settings")
         if runnerReady { writeAllProfiles() }
     }
