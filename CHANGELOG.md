@@ -22,6 +22,21 @@ How to keep this list. The build reads it, so follow these rules.
    commands to tag and publish.
 -->
 
+## 1.0.10 · 2026-12-31
+
+- **Game Mode works again in Steam Play games.** The newest NotProton (the add-on that starts Windows games from Mac Steam) keeps each game's files in a new place. Because of that, macOS saw only a small Steam helper as the game, and Game Mode stayed paused. Now the game itself runs from its own app, so macOS can turn on Game Mode in full screen.
+- **Best layer starts from the game's engine.** A layer turns the game's DirectX calls into Metal, Apple's graphics system. Before, the Highball list could choose the layer, also when that layer did not fit. PEAK uses DirectX 12, but Unwine suggested DXVK, which has no DirectX 12. Now the game's DirectX version decides, and PEAK gets D3DMetal. Highball decides only where it adds something, for example when its notes say to use another layer.
+- **Unity games: the right DirectX version.** Unwine now reads the engine's own list, which says what the game starts on. Before, R.E.P.O. showed DirectX 12, but it starts on DirectX 11.
+- **Off means off.** With the frame rate cap on Off, games still started at 60 fps on battery. A second switch, Save battery when unplugged, did that, and it was on by itself. Now there is one choice, **Frame rate cap**: Off, 60 fps on battery only, or always a cap you pick. Off is the start value, also for the games you have. Games then use more battery, so pick "60 fps on battery only" in Settings or on a game's page if you want to play longer. The game page still shows at the top when a battery cap is on.
+- **One pointer, not two.** When a macOS notification went away, macOS put its own pointer back over the game. The "Game Mode" notification comes at each start, so most games had two pointers. Now Unwine puts the game's pointer back at once.
+- **The game comes to the front.** A game from Steam opened its window, but Steam kept the keyboard and the pointer until you clicked. Now the game takes them itself. If you went to another app while the game loaded, you stay there.
+- **Plug in earphones while you play.** The game's sound and microphone now go to the earphones, and back when you pull them out. Before, you had to start the game again.
+  - Online mode does not have the pointer, front and earphone changes. Unwine puts nothing into Windows Steam or into its games with Valve Anti-Cheat (VAC).
+- **New games start right from Steam.** If you started a new game from Steam while Unwine was closed, it got the standard layer (DXMT), which cannot run DirectX 12. Now Unwine reads the game first. This takes less than a second and shows no window.
+- **PEAK: join friends at any time.** If you typed the room code of a friend who already played, PEAK could wait 200 seconds and then fail. This is a fault in PEAK, also on Windows. PEAK's page now has a switch for it, **Join friends at any time**. It adds a small mod that loads your friend's map first, and the pause menu then shows your room code. The switch is off at first, because it puts files in PEAK's folder. Unwine downloads BepInEx (the program that loads mods) only when you turn it on, and takes it out when you turn it off.
+- **Unwine quits when you say so.** With a game's page or Settings open, Quit did nothing. Now Unwine quits at once. An Unwine update from Settings can also restart Unwine now.
+- **Last session numbers are back.** The newest Wine gives each process the game's name, and Unwine did not find it. So the game page showed no frame rate after you played.
+
 ## 1.0.9 · 2026-12-29
 
 - **Setup works again.** The old graphics download is gone. Click Get Template, download Template-1.0.31.tar.xz or a newer version, then click Choose Template. Unwine checks the file and leaves your download in place.
